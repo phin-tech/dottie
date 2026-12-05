@@ -30,6 +30,7 @@ struct ContentView: View {
     @State private var placeRequest: PlaceRequest?
     @State private var jumpRequest: JumpRequest?
     @State private var zoomRequest: ZoomRequest?
+    @State private var flashRequest: FlashRequest?
     @State private var canvasZoom: CGFloat = 1
     @SceneStorage("sidebarTab") private var sidebarTab: SidebarTab = .style
     @SceneStorage("structureSubtab") private var structureSubtab: StructureSubtab = .layers
@@ -113,6 +114,7 @@ struct ContentView: View {
                         CanvasView(document: document, tool: $tool, selection: $selection, style: newStyle, routing: newRouting,
                                    activeLayerID: activeLayer, placeRequest: $placeRequest, showRulers: showRulers,
                                    showGrid: showGrid, jumpRequest: $jumpRequest, zoomRequest: $zoomRequest,
+                                   flashRequest: flashRequest,
                                    onZoomChange: { canvasZoom = $0 },
                                    onViewportChange: { pan, zoom in
                                        viewportPan = pan
@@ -505,6 +507,16 @@ struct ContentView: View {
     private var liveAgentEditHandler: (String, DottieFile, DottieFile) -> Void {
         { action, old, new in
             designState.recordAgentEdit(actionName: action, oldFile: old, newFile: new, currentPageID: document.currentPageID)
+            if let newPage = new.page(document.currentPageID) {
+                let oldByID = Dictionary(uniqueKeysWithValues: (old.page(document.currentPageID)?.elements ?? []).map { ($0.id, $0) })
+                let changed = Set(newPage.elements.compactMap { el -> UUID? in
+                    guard el.kind != .connector else { return nil }
+                    return oldByID[el.id] != el ? el.id : nil
+                })
+                if !changed.isEmpty {
+                    flashRequest = FlashRequest(elements: changed)
+                }
+            }
         }
     }
 

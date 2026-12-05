@@ -254,6 +254,8 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
     private var pageViewports: [UUID: Viewport] = [:]
     /// The last `JumpRequest` acted on, so a repeated SwiftUI update does not jump twice.
     var handledJump: UUID?
+    /// The last `FlashRequest` acted on, so agent edit highlights fire once per edit.
+    var handledFlash: UUID?
     /// The last `PlaceRequest` acted on, so a stencil is placed once however many update passes see it.
     var handledPlace: UUID?
     /// The document revision the link badges were last checked against.
@@ -1251,13 +1253,19 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
         let fit = min((area.width - 2 * margin) / max(b.width, 1), (area.height - 2 * margin) / max(b.height, 1))
         let z = min(max(min(fit, max(zoom, 1)), zoomRange.lowerBound), zoomRange.upperBound)
         show(Viewport(pan: CGPoint(x: area.midX - b.midX * z, y: area.midY - b.midY * z), zoom: z), animated: animated)
-        flashIDs = model.expandingGroups([target])
+        flash(model.expandingGroups([target]), duration: 0.9)
+        return true
+    }
+
+    /// Briefly highlights `ids` on the canvas (used on link jumps and live agent edits).
+    func flash(_ ids: Set<UUID>, duration: TimeInterval = 1.1) {
+        guard !ids.isEmpty else { return }
+        flashIDs = ids
         flashToken += 1
         let token = flashToken
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
             if self?.flashToken == token { self?.flashIDs = [] }
         }
-        return true
     }
 
     private func stopJumpAnimation() { jumpTimer?.invalidate(); jumpTimer = nil }
@@ -3305,6 +3313,11 @@ enum LiveCanvases {
 }
 #endif
 
+struct FlashRequest: Equatable {
+    let id = UUID()
+    let elements: Set<UUID>
+}
+
 struct CanvasView: NSViewRepresentable {
     @ObservedObject var document: DrawingDocument
     @Binding var tool: Tool
@@ -3317,6 +3330,7 @@ struct CanvasView: NSViewRepresentable {
     var showGrid = true
     @Binding var jumpRequest: JumpRequest?
     @Binding var zoomRequest: ZoomRequest?
+    var flashRequest: FlashRequest? = nil
     var onZoomChange: (CGFloat) -> Void = { _ in }
     var onViewportChange: (CGPoint, CGFloat) -> Void = { _, _ in }
     var canvasMode: CanvasMode = .edit
@@ -3409,6 +3423,10 @@ struct CanvasView: NSViewRepresentable {
         } else {
             if v.poseTime != nil { v.poseTime = nil; v.poseSource = nil }
             if v.model != document.model { v.model = document.model }
+        }
+        if let req = flashRequest, v.handledFlash != req.id {
+            v.handledFlash = req.id
+            v.flash(req.elements, duration: 1.1)
         }
         if v.fileRevision != document.revision { v.fileRevision = document.revision; v.linksElsewhereChanged() }
         v.tool = tool

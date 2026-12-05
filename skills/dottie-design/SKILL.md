@@ -18,8 +18,9 @@ Run a live, visual architecture session side-by-side with the user in Dottie's *
    - **Explain / Question**: Reply directly in the pin thread with concise Markdown via `reply_comment` (`status: "answered"`).
    - **Drill down**: Call `drill_in` (with `nodes` and `edges` to build in one step), verify with `export_png`, and call `reply_comment` with `linked_page` set to the new page's name so the user gets a one-click jump pill.
    - **Change**: Apply the edits live (`update_element`, `add_shape`, `add_connector`, `add_container`, `run_script`), verify with `export_png`, and reply via `reply_comment` summarizing the change (`status: "resolved"` when complete, or `"answered"` if you want confirmation).
-   - **Region comments**: Treat all elements listed under `Target region` as the scope of the request.
-7. **Loop until done.** Once every open comment in the batch is answered or resolved, call `wait_for_comments` again (replied threads move off `"open"`, so they won't come back; pass `since` only if you want to skip earlier open submissions).
+   - **Region & lasso comments**: Treat all elements listed under `Target region` or `Target lasso` as the scope of the request.
+7. **Keep a companion Markdown doc in sync.** Keep the canvas scannable (boxes, arrows, short labels, brief callouts) and put dense setup checklists, IAM/Helm/config details, invariants, and architectural decisions in a companion Markdown file (e.g. `DESIGN.md` or `PLAN.md` in the repo). Update that Markdown file alongside the diagram after each round so the user can read, edit, or annotate the written plan in their own editor or review tool.
+8. **Loop until done.** Once every open comment in the batch is answered or resolved, call `wait_for_comments` again (replied threads move off `"open"`, so they won't come back; pass `since` only if you want to skip earlier open submissions).
 
 ## Tool Reference
 
