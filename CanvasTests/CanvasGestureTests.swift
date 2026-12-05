@@ -871,6 +871,107 @@ final class CanvasGestureTests: XCTestCase {
         XCTAssertTrue(view.selection.isEmpty)
     }
 
+    func testContextMenuPasteHereCentersAtRightClickPoint() throws {
+        view.editorActions = { .inert(selectionCount: $0.count) }
+        let a = add(.rectangle, CGRect(x: 100, y: 100, width: 120, height: 60))
+        view.selection = [a.id]
+        view.copy(nil)
+        let target = CGPoint(x: 520, y: 360)
+        let menu = try XCTUnwrap(view.menu(for: event(.rightMouseDown, target)))
+        let pasteHere = try XCTUnwrap(menu.items.first { $0.title == "Paste Here" })
+        XCTAssertTrue(view.validateMenuItem(pasteHere))
+        view.pasteHere(nil)
+        XCTAssertEqual(view.selection.count, 1)
+        let pasted = element(view.selection.first!)
+        XCTAssertEqual(pasted.frame.midX, target.x, accuracy: 0.5)
+        XCTAssertEqual(pasted.frame.midY, target.y, accuracy: 0.5)
+    }
+
+    func testContextMenuCopyAndPasteStyle() throws {
+        view.editorActions = { .inert(selectionCount: $0.count) }
+        var a = add(.rectangle, CGRect(x: 100, y: 100, width: 120, height: 60))
+        a.style.strokeWidth = 5
+        a.style.dash = .dashed
+        a.style.fill = RGBA(r: 0.2, g: 0.6, b: 0.9, a: 1)
+        view.model.elements[0] = a
+        let b = add(.rectangle, CGRect(x: 300, y: 100, width: 120, height: 60))
+        view.selection = [a.id]
+        view.copyStyle(nil)
+        let menu = try XCTUnwrap(view.menu(for: event(.rightMouseDown, CGPoint(x: 350, y: 130))))
+        XCTAssertEqual(view.selection, [b.id])
+        let pasteStyle = try XCTUnwrap(menu.items.first { $0.title == "Paste Style" })
+        XCTAssertTrue(view.validateMenuItem(pasteStyle))
+        view.pasteStyle(nil)
+        XCTAssertEqual(commits.last?.name, "Paste Style")
+        XCTAssertEqual(element(b.id).style, a.style)
+    }
+
+    func testContextMenuConnectorActionsAndNoContainer() throws {
+        view.editorActions = { .inert(selectionCount: $0.count) }
+        var arrow = Element(kind: .connector, frame: .zero, layerID: view.model.layers[0].id,
+                            connector: ConnectorData(start: .free(CGPoint(x: 100, y: 100)), end: .free(CGPoint(x: 300, y: 100)), routing: .straight))
+        arrow.connector?.waypoints = [Waypoint(x: 150, y: 140), Waypoint(x: 250, y: 60)]
+        view.model.elements.append(arrow)
+        view.selection = [arrow.id]
+        let menu = try XCTUnwrap(view.menu(for: event(.rightMouseDown, CGPoint(x: 150, y: 140))))
+        let titles = menu.items.map(\.title)
+        XCTAssertTrue(titles.contains("Reverse Direction"))
+        XCTAssertTrue(titles.contains("Routing"))
+        XCTAssertTrue(titles.contains("Remove Bends"))
+        XCTAssertFalse(titles.contains("Put in Container"))
+        let routingSub = try XCTUnwrap(menu.items.first { $0.title == "Routing" }?.submenu)
+        XCTAssertEqual(routingSub.items.first { $0.title == "Straight" }?.state, .on)
+        XCTAssertEqual(routingSub.items.first { $0.title == "Curved" }?.state, .off)
+        view.reverseConnectors()
+        XCTAssertEqual(commits.last?.name, "Reverse Direction")
+        XCTAssertEqual(element(arrow.id).connector?.start.x, 300)
+        XCTAssertEqual(element(arrow.id).connector?.end.x, 100)
+        XCTAssertEqual(element(arrow.id).connector?.waypoints?.first?.x, 250)
+        view.setConnectorRouting(.curved)
+        XCTAssertEqual(commits.last?.name, "Change Routing")
+        XCTAssertEqual(element(arrow.id).connector?.routing, .curved)
+    }
+
+    func testContextMenuContainerActionsAndLayers() throws {
+        view.editorActions = { .inert(selectionCount: $0.count) }
+        let child = add(.rectangle, CGRect(x: 140, y: 140, width: 80, height: 50))
+        let container = try DiagramOps.addContainer(&view.model, title: "Box", children: [child.id])
+        let secondLayer = view.model.addLayer(above: view.model.layers[0].id)
+
+        // Right-clicking the child offers Take Out of Container and Move to Layer.
+        let childMenu = try XCTUnwrap(view.menu(for: event(.rightMouseDown, CGPoint(x: 180, y: 165))))
+        XCTAssertTrue(childMenu.items.contains { $0.title == "Take Out of Container" })
+        XCTAssertTrue(childMenu.items.contains { $0.title == "Move to Layer" })
+        view.moveSelectionToLayer(secondLayer)
+        XCTAssertEqual(element(child.id).layerID, secondLayer)
+        view.takeOutOfContainer()
+        XCTAssertNil(element(child.id).containerID)
+
+        // Put child back and test Select Contents on the container.
+        try DiagramOps.setParent(&view.model, id: child.id, parent: container.id)
+        view.selection = [container.id]
+        let containerMenu = try XCTUnwrap(view.menu(for: event(.rightMouseDown, CGPoint(x: container.x + 8, y: container.y + 8))))
+        XCTAssertTrue(containerMenu.items.contains { $0.title == "Select Contents" })
+        view.selectContainerContents(container.id)
+        XCTAssertEqual(view.selection, [child.id])
+    }
+
+    func testEmptyCanvasContextMenuHasViewControlsAndValidatesSelectAll() throws {
+        view.editorActions = { .inert(selectionCount: $0.count) }
+        let menu = try XCTUnwrap(view.menu(for: event(.rightMouseDown, CGPoint(x: 400, y: 300))))
+        let titles = menu.items.map(\.title)
+        XCTAssertTrue(titles.contains("Paste Here"))
+        XCTAssertTrue(titles.contains("Select All"))
+        XCTAssertTrue(titles.contains("Import"))
+        XCTAssertTrue(titles.contains("Zoom to Fit"))
+        XCTAssertTrue(titles.contains("Actual Size"))
+        XCTAssertTrue(titles.contains("Show Grid"))
+        XCTAssertTrue(titles.contains("Show Rulers"))
+        let selectAll = try XCTUnwrap(menu.items.first { $0.title == "Select All" })
+        XCTAssertFalse(view.validateMenuItem(selectAll), "Select All should be disabled on an empty canvas")
+        XCTAssertNotNil(selectAll.image, "Context menu items should show SF Symbol icons")
+    }
+
     func testLinkToElementWaitsForAClickOnTheTarget() {
         let a = add(.rectangle, CGRect(x: 100, y: 100, width: 120, height: 60))
         let b = add(.ellipse, CGRect(x: 500, y: 400, width: 120, height: 80)) // unlabelled: the inspector list can't offer it

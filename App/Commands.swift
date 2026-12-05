@@ -130,6 +130,14 @@ struct DottieCommands: Commands {
         CommandGroup(after: .pasteboard) {
             Button("Duplicate") { send(#selector(CanvasNSView.duplicate(_:))) }
                 .keyboardShortcut("d")
+            Divider()
+            Button("Copy Style") { send(#selector(CanvasNSView.copyStyle(_:))) }
+                .keyboardShortcut("c", modifiers: [.command, .option])
+                .disabled((editor?.selectionCount ?? 0) == 0)
+            Button("Paste Style") { send(#selector(CanvasNSView.pasteStyle(_:))) }
+                .keyboardShortcut("v", modifiers: [.command, .option])
+                .disabled((editor?.selectionCount ?? 0) == 0)
+            Divider()
             Button("Command Palette…") { editor?.openCommandPalette() }
                 .keyboardShortcut("k", modifiers: .command)
                 .disabled(editor == nil)

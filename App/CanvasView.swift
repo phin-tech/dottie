@@ -1093,6 +1093,17 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
         zoom(by: clamped / zoom, at: CGPoint(x: bounds.midX, y: bounds.midY))
     }
 
+    /// Style copied by Copy Style (⌥⌘C), shared across pages and windows.
+    private struct CopiedStyle {
+        var style: Style
+        var routing: Routing?
+        var startHead: Arrowhead?
+        var endHead: Arrowhead?
+    }
+    private static var copiedStyle: CopiedStyle?
+    /// Canvas coordinates of the latest right-click, for Paste Here and Insert Image.
+    private var contextMenuPoint: CGPoint?
+
     @objc func delete(_ sender: Any?) { deleteSelection() }
 
     @objc func copy(_ sender: Any?) {
@@ -1106,23 +1117,160 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
 
     @objc func cut(_ sender: Any?) { copy(sender); deleteSelection(actionName: "Cut") }
 
-    @objc func paste(_ sender: Any?) {
+    @objc func paste(_ sender: Any?) { paste(at: nil) }
+
+    @objc func pasteHere(_ sender: Any?) { paste(at: contextMenuPoint) }
+
+    /// Pastes clipboard contents. When `target` is given, centers the pasted elements on `target`; otherwise steps
+    /// diagonally from the copied location so repeated ⌘V pastes don't stack.
+    func paste(at target: CGPoint?) {
         let pb = NSPasteboard.general
         guard let data = pb.data(forType: Self.pasteboardType) else {
-            if Self.hasImages(pb) { pasteImages(from: pb); return }
+            if Self.hasImages(pb) { pasteImages(from: pb, at: target); return }
             // Plain text that is a Mermaid flowchart pastes as a laid-out diagram.
-            if editor == nil, let text = pastedMermaid { importMermaid(text, at: viewportCenter) }
+            if editor == nil, let text = pastedMermaid { importMermaid(text, at: target ?? viewportCenter) }
             return
         }
-        // Repeated pastes of the same clipboard step diagonally instead of stacking.
-        pasteStep = pb.changeCount == lastPasteChangeCount ? pasteStep + 1 : 1
-        lastPasteChangeCount = pb.changeCount
-        let step = Double(pasteStep) * 16
+        let keepsLink: (UUID) -> Bool = { [elementExists] in elementExists?($0) ?? false }
         var next = model
-        let added = next.paste(data, offset: CGPoint(x: step, y: step), keepsLink: { [elementExists] in elementExists?($0) ?? false })
+        let added: Set<UUID>
+        if let target {
+            var probe = model
+            let probeAdded = probe.paste(data, offset: .zero, keepsLink: keepsLink)
+            let box = probe.selectionBounds(probeAdded)
+            let offset = box.isNull ? .zero : CGPoint(x: target.x - box.midX, y: target.y - box.midY)
+            added = next.paste(data, offset: offset, keepsLink: keepsLink)
+            pasteStep = 0
+            lastPasteChangeCount = pb.changeCount
+        } else {
+            // Repeated pastes of the same clipboard step diagonally instead of stacking.
+            pasteStep = pb.changeCount == lastPasteChangeCount ? pasteStep + 1 : 1
+            lastPasteChangeCount = pb.changeCount
+            let step = Double(pasteStep) * 16
+            added = next.paste(data, offset: CGPoint(x: step, y: step), keepsLink: keepsLink)
+        }
         guard !added.isEmpty else { return }
         selection = added
         onCommit?(next, "Paste")
+    }
+
+    @objc func copyStyle(_ sender: Any?) {
+        let elements = model.elements.filter { selection.contains($0.id) }
+        guard let source = elements.first(where: { $0.kind != .symbol }) ?? elements.first else { return }
+        Self.copiedStyle = CopiedStyle(style: source.style, routing: source.connector?.routing,
+                                       startHead: source.connector?.startHead, endHead: source.connector?.endHead)
+    }
+
+    @objc func pasteStyle(_ sender: Any?) {
+        guard let copied = Self.copiedStyle, !selection.isEmpty else { return }
+        var next = model
+        var changed = false
+        for i in next.elements.indices where selection.contains(next.elements[i].id) {
+            if next.elements[i].style != copied.style {
+                next.elements[i].style = copied.style
+                changed = true
+            }
+            if next.elements[i].kind == .connector, let routing = copied.routing {
+                if next.elements[i].connector?.routing != routing {
+                    next.elements[i].connector?.setRouting(routing)
+                    changed = true
+                }
+                if let sh = copied.startHead, next.elements[i].connector?.startHead != sh {
+                    next.elements[i].connector?.startHead = sh
+                    changed = true
+                }
+                if let eh = copied.endHead, next.elements[i].connector?.endHead != eh {
+                    next.elements[i].connector?.endHead = eh
+                    changed = true
+                }
+            }
+        }
+        guard changed else { return }
+        onCommit?(next, "Paste Style")
+    }
+
+    /// A standalone copy of the current selection for exporting as PNG or SVG, freezing endpoints bound outside it.
+    private func selectionDocument() -> DottieDocument? {
+        var picked = model.elements.filter { selection.contains($0.id) }
+        guard !picked.isEmpty else { return nil }
+        for i in picked.indices where picked[i].kind == .connector {
+            guard var c = picked[i].connector else { continue }
+            let (s, e) = Connector.endpoints(of: picked[i], in: model)
+            if let id = c.start.elementID, !selection.contains(id) { c.start = .free(s) }
+            if let id = c.end.elementID, !selection.contains(id) { c.end = .free(e) }
+            picked[i].connector = c
+        }
+        var doc = model
+        doc.elements = picked
+        doc.timeline = nil
+        return doc
+    }
+
+    func copyAsPNG() {
+        guard let doc = selectionDocument(), let data = Exporter.png(doc) else { NSSound.beep(); return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setData(data, forType: .png)
+    }
+
+    func copyAsSVG() {
+        guard let doc = selectionDocument() else { NSSound.beep(); return }
+        let svg = Exporter.svg(doc)
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(svg, forType: .string)
+        pb.setData(Data(svg.utf8), forType: NSPasteboard.PasteboardType("public.svg-image"))
+    }
+
+    func reverseConnectors() {
+        var next = model
+        var changed = false
+        for i in next.elements.indices where selection.contains(next.elements[i].id) && next.elements[i].kind == .connector {
+            guard var c = next.elements[i].connector else { continue }
+            swap(&c.start, &c.end)
+            if let w = c.waypoints, w.count > 1 { c.waypoints = w.reversed() }
+            next.elements[i].connector = c
+            changed = true
+        }
+        guard changed else { return }
+        onCommit?(next, "Reverse Direction")
+    }
+
+    func setConnectorRouting(_ routing: Routing) {
+        var next = model
+        var changed = false
+        for i in next.elements.indices where selection.contains(next.elements[i].id) && next.elements[i].kind == .connector {
+            guard var c = next.elements[i].connector, c.routing != routing else { continue }
+            c.setRouting(routing)
+            next.elements[i].connector = c
+            changed = true
+        }
+        guard changed else { return }
+        onCommit?(next, "Change Routing")
+    }
+
+    func takeOutOfContainer() {
+        var next = model
+        var changed = false
+        for id in selection where next.elements.first(where: { $0.id == id })?.containerID != nil {
+            if (try? DiagramOps.setParent(&next, id: id, parent: nil)) != nil { changed = true }
+        }
+        guard changed else { return }
+        onCommit?(next, "Take Out of Container")
+    }
+
+    func selectContainerContents(_ containerID: UUID) {
+        let kids = Set(model.children(of: containerID).map(\.id))
+        guard !kids.isEmpty else { return }
+        selection = model.expandingGroups(kids)
+    }
+
+    func moveSelectionToLayer(_ layerID: UUID) {
+        guard !selection.isEmpty else { return }
+        var next = model
+        next.move(selection, toLayer: layerID)
+        guard next != model else { return }
+        onCommit?(next, "Move to Layer")
     }
 
     // MARK: Pictures
@@ -1159,10 +1307,10 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
         return urls.contains(where: isImageFile)
     }
 
-    func pasteImages(from pb: NSPasteboard) {
+    func pasteImages(from pb: NSPasteboard, at center: CGPoint? = nil) {
         let images = Self.pastedImages(pb)
         guard !images.isEmpty else { return }
-        insertImages(images, at: viewportCenter, actionName: "Paste")
+        insertImages(images, at: center ?? viewportCenter, actionName: "Paste")
     }
 
     /// Embeds pictures in a row centered on `center`, as one undo step. Returns false if none could be read.
@@ -1190,13 +1338,15 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
         return true
     }
 
-    @objc func insertImage(_ sender: Any?) {
+    @objc func insertImage(_ sender: Any?) { insertImage(at: nil) }
+
+    private func insertImage(at center: CGPoint?) {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.png, .jpeg, .heic, .tiff, .gif, .bmp, .webP]
         panel.allowsMultipleSelection = true
         panel.message = "Choose pictures to place on the canvas"
         guard panel.runModal() == .OK else { return }
-        insertImages(panel.urls.compactMap { try? Data(contentsOf: $0) }, at: viewportCenter)
+        insertImages(panel.urls.compactMap { try? Data(contentsOf: $0) }, at: center ?? viewportCenter)
     }
 
     // MARK: Importing SVG
@@ -1474,123 +1624,284 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
         if playhead != nil { return nil }
         endEditing()
         linkSources = nil
-        if let hit = spatial.element(at: point(event), in: model, skipping: hiddenInEditor) {
+        let clickPoint = point(event)
+        contextMenuPoint = clickPoint
+        if let hit = spatial.element(at: clickPoint, in: model, skipping: hiddenInEditor) {
             if !selection.contains(hit.id) { selection = model.expandingGroups([hit.id]) }
         } else {
             selection = []
         }
         let menu = NSMenu()
         guard let actions = editorActions?(selection) else { return nil }
-        if selection.isEmpty { fillCanvasMenu(menu, actions) } else { fillSelectionMenu(menu, actions) }
+        if selection.isEmpty { fillCanvasMenu(menu, actions, at: clickPoint) } else { fillSelectionMenu(menu, actions) }
         return menu
     }
 
-    /// A shape's menu: editing, then arranging, symbols, links and animation, each only where it applies.
+    private func selectionMenuHeader(for elements: [Element]) -> String {
+        if elements.count > 1 { return "\(elements.count) Elements" }
+        guard let e = elements.first else { return "Selection" }
+        if let sym = e.symbol.flatMap({ model.symbolIndex[$0] }) { return sym.name }
+        if e.container != nil { return "Container" }
+        switch e.kind {
+        case .rectangle: return "Rectangle"
+        case .ellipse: return "Ellipse"
+        case .diamond: return "Diamond"
+        case .text: return "Text"
+        case .note: return "Sticky Note"
+        case .connector: return "Connector"
+        case .freehand: return "Drawing"
+        case .path: return "Shape"
+        case .image: return "Image"
+        case .symbol: return "Symbol"
+        }
+    }
+
+    /// A shape's menu: editing, style & export, element-specific actions, arranging, symbols, links and animation.
     private func fillSelectionMenu(_ menu: NSMenu, _ actions: EditorActions) {
-        func add(_ title: String, _ action: Selector) { menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self }
-        add("Cut", #selector(cut(_:)))
-        add("Copy", #selector(copy(_:)))
-        add("Paste", #selector(paste(_:)))
-        add("Duplicate", #selector(duplicate(_:)))
-        add("Delete", #selector(delete(_:)))
-        menu.addItem(.separator())
+        func add(_ title: String, _ action: Selector, symbol: String? = nil, key: String = "",
+                 modifiers: NSEvent.ModifierFlags = .command) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.target = self
+            if !key.isEmpty { item.keyEquivalentModifierMask = modifiers }
+            item.symbolImage = symbol
+            menu.addItem(item)
+        }
+
         let elements = model.elements.filter { selection.contains($0.id) }
-        if elements.contains(where: { $0.connector?.waypoints != nil }) {
-            menu.addItem(ClosureMenuItem("Remove Bends") { [weak self] in self?.removeBends() })
+        menu.addItem(.sectionHeader(title: selectionMenuHeader(for: elements)))
+
+        // Quick label editing for a single labelable element.
+        if elements.count == 1, let single = elements.first,
+           single.kind != .image && single.kind != .symbol && single.kind != .freehand {
+            let hasText = !(single.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            menu.addItem(ClosureMenuItem(hasText ? "Edit Label" : "Add Label", symbol: "character.cursor.ibeam") { [weak self] in
+                self?.beginEditing(single.id)
+            })
             menu.addItem(.separator())
         }
-        if actions.selectionCount >= 2 { menu.addItem(ClosureMenuItem("Group", actions.group)) }
-        if actions.grouped { menu.addItem(ClosureMenuItem("Ungroup", actions.ungroup)) }
-        if actions.selectionCount >= 1 { menu.addItem(ClosureMenuItem("Put in Container", actions.contain)) }
-        menu.addItem(.submenu("Arrange") { m in
-            m.addItem(ClosureMenuItem("Bring to Front") { actions.reorder(.toFront) })
-            m.addItem(ClosureMenuItem("Bring Forward") { actions.reorder(.forward) })
-            m.addItem(ClosureMenuItem("Send Backward") { actions.reorder(.backward) })
-            m.addItem(ClosureMenuItem("Send to Back") { actions.reorder(.toBack) })
+
+        // Clipboard & style
+        add("Cut", #selector(cut(_:)), symbol: "scissors", key: "x")
+        add("Copy", #selector(copy(_:)), symbol: "doc.on.doc", key: "c")
+        menu.addItem(.submenu("Copy As", symbol: "square.and.arrow.up") { m in
+            m.addItem(ClosureMenuItem("Copy as PNG", symbol: "photo") { [weak self] in self?.copyAsPNG() })
+            m.addItem(ClosureMenuItem("Copy as SVG", symbol: "chevron.left.forwardslash.chevron.right") { [weak self] in self?.copyAsSVG() })
+        })
+        add("Paste", #selector(paste(_:)), symbol: "doc.on.clipboard", key: "v")
+        add("Duplicate", #selector(duplicate(_:)), symbol: "plus.square.on.square", key: "d")
+        add("Delete", #selector(delete(_:)), symbol: "trash", key: "\u{8}", modifiers: [])
+        menu.addItem(.separator())
+        add("Copy Style", #selector(copyStyle(_:)), symbol: "eyedropper", key: "c", modifiers: [.command, .option])
+        add("Paste Style", #selector(pasteStyle(_:)), symbol: "paintbrush", key: "v", modifiers: [.command, .option])
+
+        // Connector-specific actions
+        let connectors = elements.filter { $0.kind == .connector }
+        if !connectors.isEmpty {
+            menu.addItem(.separator())
+            menu.addItem(ClosureMenuItem("Reverse Direction", symbol: "arrow.left.arrow.right") { [weak self] in self?.reverseConnectors() })
+            let routings = Set(connectors.compactMap { $0.connector?.routing })
+            menu.addItem(.submenu("Routing", symbol: "point.topleft.down.to.point.bottomright.curvepath") { m in
+                let choices: [(Routing, String, String)] = [
+                    (.straight, "Straight", "line.diagonal"),
+                    (.curved, "Curved", "point.topleft.down.to.point.bottomright.curvepath"),
+                    (.elbow, "Elbow", "arrow.turn.down.right")
+                ]
+                for (routing, title, symbol) in choices {
+                    let state: NSControl.StateValue = routings.count == 1 && routings.contains(routing) ? .on : .off
+                    m.addItem(ClosureMenuItem(title, symbol: symbol, state: state) { [weak self] in
+                        self?.setConnectorRouting(routing)
+                    })
+                }
+            })
+            if connectors.contains(where: { $0.connector?.waypoints != nil }) {
+                menu.addItem(ClosureMenuItem("Remove Bends", symbol: "arrow.uturn.backward") { [weak self] in self?.removeBends() })
+            }
+        }
+
+        // Grouping, containers, layers & arrangement
+        menu.addItem(.separator())
+        if actions.selectionCount >= 2 {
+            menu.addItem(ClosureMenuItem("Group", symbol: "rectangle.3.group", key: "g", modifiers: [.command, .option], actions.group))
+        }
+        if actions.grouped {
+            menu.addItem(ClosureMenuItem("Ungroup", symbol: "rectangle.on.rectangle.slash", key: "g", modifiers: [.command, .option, .shift], actions.ungroup))
+        }
+        if elements.contains(where: { $0.kind != .connector }) {
+            menu.addItem(ClosureMenuItem("Put in Container", symbol: "rectangle.dashed", key: "k", modifiers: [.command, .option], actions.contain))
+        }
+        if elements.contains(where: { $0.containerID != nil }) {
+            menu.addItem(ClosureMenuItem("Take Out of Container", symbol: "rectangle.portrait.and.arrow.right") { [weak self] in
+                self?.takeOutOfContainer()
+            })
+        }
+        if elements.count == 1, let c = elements.first, c.container != nil, !model.children(of: c.id).isEmpty {
+            menu.addItem(ClosureMenuItem("Select Contents", symbol: "selection.pin.in.out") { [weak self] in
+                self?.selectContainerContents(c.id)
+            })
+        }
+        menu.addItem(.submenu("Arrange", symbol: "square.3.layers.3d") { m in
+            m.addItem(ClosureMenuItem("Bring to Front", symbol: "square.3.layers.3d.top.filled", key: "f", modifiers: [.command, .option]) { actions.reorder(.toFront) })
+            m.addItem(ClosureMenuItem("Bring Forward", symbol: "square.2.layers.3d.top.filled") { actions.reorder(.forward) })
+            m.addItem(ClosureMenuItem("Send Backward", symbol: "square.2.layers.3d.bottom.filled") { actions.reorder(.backward) })
+            m.addItem(ClosureMenuItem("Send to Back", symbol: "square.3.layers.3d.bottom.filled", key: "b", modifiers: [.command, .option]) { actions.reorder(.toBack) })
         })
         if actions.selectionCount >= 2 {
-            menu.addItem(.submenu("Align") { m in
-                m.addItem(ClosureMenuItem("Left") { actions.align(.left) })
-                m.addItem(ClosureMenuItem("Center Horizontally") { actions.align(.centerX) })
-                m.addItem(ClosureMenuItem("Right") { actions.align(.right) })
+            menu.addItem(.submenu("Align", symbol: "align.horizontal.left") { m in
+                m.addItem(ClosureMenuItem("Left", symbol: "align.horizontal.left") { actions.align(.left) })
+                m.addItem(ClosureMenuItem("Center Horizontally", symbol: "align.horizontal.center") { actions.align(.centerX) })
+                m.addItem(ClosureMenuItem("Right", symbol: "align.horizontal.right") { actions.align(.right) })
                 m.addItem(.separator())
-                m.addItem(ClosureMenuItem("Top") { actions.align(.top) })
-                m.addItem(ClosureMenuItem("Center Vertically") { actions.align(.centerY) })
-                m.addItem(ClosureMenuItem("Bottom") { actions.align(.bottom) })
+                m.addItem(ClosureMenuItem("Top", symbol: "align.vertical.top") { actions.align(.top) })
+                m.addItem(ClosureMenuItem("Center Vertically", symbol: "align.vertical.center") { actions.align(.centerY) })
+                m.addItem(ClosureMenuItem("Bottom", symbol: "align.vertical.bottom") { actions.align(.bottom) })
             })
         }
         if actions.selectionCount >= 3 {
-            menu.addItem(.submenu("Distribute") { m in
-                m.addItem(ClosureMenuItem("Horizontally") { actions.distribute(.horizontal) })
-                m.addItem(ClosureMenuItem("Vertically") { actions.distribute(.vertical) })
+            menu.addItem(.submenu("Distribute", symbol: "distribute.horizontal") { m in
+                m.addItem(ClosureMenuItem("Horizontally", symbol: "distribute.horizontal") { actions.distribute(.horizontal) })
+                m.addItem(ClosureMenuItem("Vertically", symbol: "distribute.vertical") { actions.distribute(.vertical) })
             })
         }
+        let unlockedLayers = model.layers.filter { !$0.locked }
+        if model.layers.count > 1, !unlockedLayers.isEmpty {
+            let currentLayers = Set(elements.map(\.layerID))
+            menu.addItem(.submenu("Move to Layer", symbol: "square.stack.3d.up") { m in
+                for layer in unlockedLayers.reversed() {
+                    let state: NSControl.StateValue = currentLayers.count == 1 && currentLayers.contains(layer.id) ? .on : .off
+                    m.addItem(ClosureMenuItem(layer.name, state: state) { [weak self] in
+                        self?.moveSelectionToLayer(layer.id)
+                    })
+                }
+            })
+        }
+
+        // Symbols
         menu.addItem(.separator())
         if actions.instanceSelected {
-            menu.addItem(ClosureMenuItem("Edit Symbol", actions.editSymbol))
-            menu.addItem(ClosureMenuItem("Break Apart", actions.breakApart))
+            menu.addItem(ClosureMenuItem("Edit Symbol", symbol: "pencil.and.outline", key: "e", modifiers: [.command, .option], actions.editSymbol))
+            menu.addItem(ClosureMenuItem("Break Apart", symbol: "rectangle.split.2x2", key: "b", modifiers: .command, actions.breakApart))
         } else {
-            menu.addItem(ClosureMenuItem("Convert to Symbol", actions.makeSymbol))
+            menu.addItem(ClosureMenuItem("Convert to Symbol", symbol: "square.on.square.dashed", key: String(UnicodeScalar(NSF8FunctionKey)!), modifiers: [], actions.makeSymbol))
         }
+        if actions.editingSymbol {
+            menu.addItem(ClosureMenuItem("Done Editing Symbol", symbol: "checkmark.circle", actions.doneEditingSymbol))
+        }
+
+        // Links
         menu.addItem(.separator())
-        add("Link to Element…", #selector(linkToElement(_:)))
+        add("Link to Element…", #selector(linkToElement(_:)), symbol: "link")
         if selectionHasLink {
-            add("Follow Link", #selector(followLink(_:)))
-            add("Remove Link", #selector(removeLink(_:)))
+            add("Follow Link", #selector(followLink(_:)), symbol: "arrow.up.right.square")
+            add("Remove Link", #selector(removeLink(_:)), symbol: "link.badge.minus")
         }
+
+        // Animation
         menu.addItem(.separator())
-        menu.addItem(.submenu("Animate") { m in
-            m.addItem(.submenu("Add Transition") { t in
+        menu.addItem(.submenu("Animate", symbol: "sparkles") { m in
+            m.addItem(.submenu("Add Transition", symbol: "wand.and.stars") { t in
                 for (i, group) in [DottieKit.Transition.entrances, DottieKit.Transition.exits, DottieKit.Transition.emphasis].enumerated() {
                     if i > 0 { t.addItem(.separator()) }
                     for tr in group { t.addItem(ClosureMenuItem(tr.title) { actions.addTransition(tr) }) }
                 }
             })
             if actions.connectorsSelected > 0 {
-                m.addItem(ClosureMenuItem("Send Packet Along Arrow", actions.sendPacket))
+                m.addItem(ClosureMenuItem("Send Packet Along Arrow", symbol: "paperplane", actions.sendPacket))
             }
             if elements.contains(where: { $0.kind == .connector || $0.kind == .freehand }) {
-                m.addItem(ClosureMenuItem("March Selected Lines", actions.marchSelection))
+                m.addItem(ClosureMenuItem("March Selected Lines", symbol: "figure.walk", actions.marchSelection))
             }
             if actions.hasAnimation {
-                m.addItem(ClosureMenuItem("Repeat Selection's Animation", actions.repeatSelection))
-                m.addItem(ClosureMenuItem("Clear Keys from Selection", actions.clearKeys))
+                m.addItem(ClosureMenuItem("Repeat Selection's Animation", symbol: "repeat", actions.repeatSelection))
+                m.addItem(ClosureMenuItem("Clear Keys from Selection", symbol: "eraser", actions.clearKeys))
             }
             m.addItem(.separator())
-            m.addItem(ClosureMenuItem("Frame Camera on Selection", actions.frameCamera))
+            m.addItem(ClosureMenuItem("Frame Camera on Selection", symbol: "video", actions.frameCamera))
         })
+
         // Extension commands that act on a selection; the actions run with this selection.
         let commands = ExtensionHost.shared.commands.filter { $0.command.when == "selection" }
         if !commands.isEmpty {
             menu.addItem(.separator())
-            for item in commands {
-                menu.addItem(ClosureMenuItem(item.command.name) { actions.runExtensionCommand(item.extension, item.command) })
+            if commands.count <= 3 {
+                for item in commands {
+                    menu.addItem(ClosureMenuItem(item.command.name, symbol: "puzzlepiece.extension") {
+                        actions.runExtensionCommand(item.extension, item.command)
+                    })
+                }
+            } else {
+                menu.addItem(.submenu("Extensions", symbol: "puzzlepiece.extension") { m in
+                    for item in commands {
+                        m.addItem(ClosureMenuItem(item.command.name) {
+                            actions.runExtensionCommand(item.extension, item.command)
+                        })
+                    }
+                })
             }
         }
     }
 
-    /// Empty canvas: what can be added to the page, and its animation.
-    private func fillCanvasMenu(_ menu: NSMenu, _ actions: EditorActions) {
-        menu.addItem(withTitle: "Paste", action: #selector(paste(_:)), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "Select All", action: #selector(selectAll(_:)), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "Insert Image…", action: #selector(insertImage(_:)), keyEquivalent: "").target = self
+    /// Empty canvas: what can be added to the page, view toggles, and its animation.
+    private func fillCanvasMenu(_ menu: NSMenu, _ actions: EditorActions, at clickPoint: CGPoint) {
+        func add(_ title: String, _ action: Selector, symbol: String? = nil, key: String = "",
+                 modifiers: NSEvent.ModifierFlags = .command) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.target = self
+            if !key.isEmpty { item.keyEquivalentModifierMask = modifiers }
+            item.symbolImage = symbol
+            menu.addItem(item)
+        }
+
+        menu.addItem(.sectionHeader(title: "Canvas"))
+        add("Paste Here", #selector(pasteHere(_:)), symbol: "doc.on.clipboard", key: "v")
+        add("Select All", #selector(selectAll(_:)), symbol: "checkmark.square", key: "a")
+        menu.addItem(.separator())
+        menu.addItem(ClosureMenuItem("Insert Image…", symbol: "photo.badge.plus", key: "i", modifiers: [.command, .option]) { [weak self] in
+            self?.insertImage(at: clickPoint)
+        })
+        menu.addItem(.submenu("Import", symbol: "square.and.arrow.down") { m in
+            let svg = NSMenuItem(title: "SVG…", action: #selector(importSVG(_:)), keyEquivalent: "i")
+            svg.target = self
+            svg.keyEquivalentModifierMask = [.command, .shift]
+            svg.symbolImage = "chevron.left.forwardslash.chevron.right"
+            m.addItem(svg)
+            let ex = NSMenuItem(title: "Excalidraw…", action: #selector(importExcalidrawScene(_:)), keyEquivalent: "")
+            ex.target = self
+            m.addItem(ex)
+            let drawio = NSMenuItem(title: "draw.io…", action: #selector(importDrawioFile(_:)), keyEquivalent: "")
+            drawio.target = self
+            m.addItem(drawio)
+            let mmd = NSMenuItem(title: "Mermaid…", action: #selector(importMermaidFile(_:)), keyEquivalent: "")
+            mmd.target = self
+            m.addItem(mmd)
+        })
         if actions.editingSymbol {
             menu.addItem(.separator())
-            menu.addItem(ClosureMenuItem("Done Editing Symbol", actions.doneEditingSymbol))
+            menu.addItem(ClosureMenuItem("Done Editing Symbol", symbol: "checkmark.circle", actions.doneEditingSymbol))
         }
         menu.addItem(.separator())
+        add("Zoom to Fit", #selector(zoomToFit(_:)), symbol: "arrow.up.left.and.down.right.magnifyingglass", key: "9")
+        add("Actual Size", #selector(zoomActualSize(_:)), symbol: "1.magnifyingglass", key: "0")
+        menu.addItem(ClosureMenuItem("Show Grid", symbol: "grid", key: "'", modifiers: .command, state: showGrid ? .on : .off) { [weak self] in
+            guard let self else { return }
+            UserDefaults.standard.set(!self.showGrid, forKey: Pref.showGrid)
+        })
+        menu.addItem(ClosureMenuItem("Show Rulers", symbol: "ruler", key: "r", modifiers: [.command, .shift], state: showRulers ? .on : .off) { [weak self] in
+            guard let self else { return }
+            UserDefaults.standard.set(!self.showRulers, forKey: Pref.showRulers)
+        })
+        menu.addItem(.separator())
         if actions.hasAnimation {
-            menu.addItem(ClosureMenuItem("Add Scene Marker") { actions.addScene(nil) })
+            menu.addItem(ClosureMenuItem("Add Scene Marker", symbol: "flag") { actions.addScene(nil) })
         } else {
-            menu.addItem(ClosureMenuItem("New Animation", actions.newAnimation))
+            menu.addItem(ClosureMenuItem("New Animation", symbol: "sparkles", actions.newAnimation))
         }
         if !model.elements.isEmpty {
-            menu.addItem(.submenu("Build Diagram") { m in
+            menu.addItem(.submenu("Build Diagram", symbol: "play.rectangle.on.rectangle") { m in
                 for style in BuildStyle.allCases { m.addItem(ClosureMenuItem(style.title) { actions.buildDiagram(style) }) }
             })
         }
         if actions.hasNextPage {
-            menu.addItem(ClosureMenuItem("Magic Move to Next Page", actions.magicMove))
+            menu.addItem(ClosureMenuItem("Magic Move to Next Page", symbol: "wand.and.rays", actions.magicMove))
         }
     }
 
@@ -1637,11 +1948,16 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
             return !selection.isEmpty
         case #selector(followLink(_:)), #selector(removeLink(_:)):
             return selectionHasLink
-        case #selector(delete(_:)), #selector(copy(_:)), #selector(cut(_:)), #selector(duplicate(_:)):
+        case #selector(delete(_:)), #selector(copy(_:)), #selector(cut(_:)), #selector(duplicate(_:)), #selector(copyStyle(_:)):
             return !selection.isEmpty
-        case #selector(paste(_:)):
+        case #selector(pasteStyle(_:)):
+            return !selection.isEmpty && Self.copiedStyle != nil
+        case #selector(paste(_:)), #selector(pasteHere(_:)):
             return NSPasteboard.general.data(forType: Self.pasteboardType) != nil || Self.hasImages(NSPasteboard.general)
                 || pastedMermaid != nil
+        case #selector(selectAll(_:)):
+            let editable = Set(model.layers.filter { $0.visible && !$0.locked }.map(\.id))
+            return model.elements.contains { editable.contains($0.layerID) }
         default: return true
         }
     }
@@ -2562,9 +2878,13 @@ struct CanvasView: NSViewRepresentable {
 final class ClosureMenuItem: NSMenuItem {
     private let handler: () -> Void
 
-    init(_ title: String, _ handler: @escaping () -> Void) {
+    init(_ title: String, symbol: String? = nil, key: String = "", modifiers: NSEvent.ModifierFlags = .command,
+         state: NSControl.StateValue = .off, _ handler: @escaping () -> Void) {
         self.handler = handler
-        super.init(title: title, action: #selector(run(_:)), keyEquivalent: "")
+        super.init(title: title, action: #selector(run(_:)), keyEquivalent: key)
+        if !key.isEmpty { keyEquivalentModifierMask = modifiers }
+        self.state = state
+        symbolImage = symbol
         target = self
     }
 
@@ -2574,9 +2894,18 @@ final class ClosureMenuItem: NSMenuItem {
 }
 
 extension NSMenuItem {
+    /// Sets a monochrome SF Symbol icon for the menu item.
+    var symbolImage: String? {
+        get { nil }
+        set {
+            image = newValue.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
+        }
+    }
+
     /// An item opening a submenu that `fill` builds.
-    static func submenu(_ title: String, _ fill: (NSMenu) -> Void) -> NSMenuItem {
+    static func submenu(_ title: String, symbol: String? = nil, _ fill: (NSMenu) -> Void) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.symbolImage = symbol
         let menu = NSMenu(title: title)
         fill(menu)
         item.submenu = menu
