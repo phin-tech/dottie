@@ -19,6 +19,7 @@ struct ContentView: View {
     @State private var savedShowInspector = true
     @State private var savedShowLibrary = false
     @StateObject private var designState = DesignModeState()
+    @StateObject private var agentHost = AgentHost()
     @State private var viewportPan: CGPoint = .zero
     @State private var viewportZoom: CGFloat = 1
     @State private var designPopoverSize: CGSize = DesignThreadPopover.compactSize
@@ -257,7 +258,9 @@ struct ContentView: View {
                 DesignThreadsSidebar(
                     document: document,
                     design: designState,
+                    agentHost: agentHost,
                     fileURL: fileURL,
+                    selectedSummary: selectionSummary,
                     onSelectThread: { thread in
                         if document.currentPageID != thread.pageID, document.file.index(of: thread.pageID) != nil {
                             document.currentPageID = thread.pageID
@@ -418,11 +421,19 @@ struct ContentView: View {
         .onAppear {
             designState.bind(fileURL: fileURL)
             designState.syncBreadcrumb(for: document.currentPageID, in: document.file)
+            designState.onDispatchToLocalAgent = { [agentHost] prompt in
+                guard agentHost.isSessionStarted, !agentHost.isAnswering else { return false }
+                agentHost.send(prompt, fileURL: fileURL, currentPageName: document.page.name, selectedSummary: selectionSummary)
+                return true
+            }
             LiveRegistry.shared.markFront(document, undoManager: undoManager,
                                           threadHandler: liveThreadHandler, onAgentEdit: liveAgentEditHandler)
             registerDebugHooks()
             UpdateChecker.shared.start()
             followPendingAnchor()
+        }
+        .onDisappear {
+            agentHost.shutdown()
         }
         // A link in another drawing opened this one, which was open already: go where it points.
         .onReceive(NotificationCenter.default.publisher(for: .followDrawingAnchor)) { _ in followPendingAnchor() }
@@ -475,6 +486,7 @@ struct ContentView: View {
                 canvasMode = .design
             }
             designState.syncBreadcrumb(for: document.currentPageID, in: document.file)
+            agentHost.ensureReady()
         } else {
             designState.dismissPopover()
             designState.commentArmed = false

@@ -689,7 +689,7 @@ struct DesignThreadPopover: View {
 
 /// Renders multi-line agent & user Markdown with proper block structure:
 /// headings, bullet & numbered lists with hanging indents, fenced code blocks, blockquotes, and inline formatting.
-private struct MarkdownMessageView: View {
+struct MarkdownMessageView: View {
     let markdown: String
 
     private enum Block: Identifiable {
@@ -1276,7 +1276,7 @@ private struct QuickIntentChip: View {
     }
 }
 
-private struct CopyMessageButton: View {
+struct CopyMessageButton: View {
     let text: String
     @State private var isHovered = false
     @State private var copied = false

@@ -69,6 +69,12 @@ build: gen
 run: build
     open "$(xcodebuild -project Dottie.xcodeproj -scheme Dottie -showBuildSettings 2>/dev/null | awk '/ BUILT_PRODUCTS_DIR /{print $3}')/Dottie.app"
 
+# Build the typecase-agent-host helper binary from the sibling typecase repo into build/helpers/
+agent-host:
+    mkdir -p build/helpers
+    cargo build --release --manifest-path "${TYPECASE_DIR:-../typecase}/Cargo.toml" -p typecase-agent --bin typecase-agent-host
+    cp "${TYPECASE_DIR:-../typecase}/target/release/typecase-agent-host" build/helpers/typecase-agent-host
+
 # Build the dottie-mcp server (release)
 mcp:
     swift build -c release --product dottie-mcp

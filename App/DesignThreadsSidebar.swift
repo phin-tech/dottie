@@ -1,17 +1,21 @@
 import SwiftUI
 import DottieKit
 
-/// Right-side drawer in Design mode with two tabs:
+/// Right-side drawer in Design mode with three tabs:
+/// - **Agent**: live chat with the user's installed coding agent harness (Claude Code, Pi, OpenCode, etc.).
 /// - **Threads**: running list of all threads & agent questions across every page.
 /// - **Activity**: live feed of agent canvas edits, replies, and questions with click-to-jump.
 struct DesignThreadsSidebar: View {
     @ObservedObject var document: DrawingDocument
     @ObservedObject var design: DesignModeState
+    @ObservedObject var agentHost: AgentHost
     var fileURL: URL?
+    var selectedSummary: String?
     var onSelectThread: (DesignThread) -> Void
     var onSelectPage: (UUID) -> Void
 
     enum Tab: String, CaseIterable {
+        case agent = "Agent"
         case threads = "Threads"
         case activity = "Activity"
     }
@@ -23,7 +27,7 @@ struct DesignThreadsSidebar: View {
         case resolved = "Resolved"
     }
 
-    @State private var tab: Tab = .threads
+    @State private var tab: Tab = .agent
     @State private var filter: Filter = .all
 
     private var filteredThreads: [DesignThread] {
@@ -44,28 +48,43 @@ struct DesignThreadsSidebar: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                Picker("Panel", selection: $tab) {
+                HStack(spacing: 2) {
                     ForEach(Tab.allCases, id: \.self) { t in
-                        Text(t.rawValue).tag(t)
+                        let selected = tab == t
+                        Button {
+                            withAnimation(.easeOut(duration: 0.14)) { tab = t }
+                        } label: {
+                            HStack(spacing: 4) {
+                                if t == .agent && agentHost.isAnswering {
+                                    Circle()
+                                        .fill(selected ? Color.white : Color.accentColor)
+                                        .frame(width: 5, height: 5)
+                                }
+                                Text(t.rawValue)
+                                    .font(.caption.weight(selected ? .semibold : .medium))
+                                if t == .threads && !design.agentQuestions.isEmpty {
+                                    Text("\(design.agentQuestions.count)")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .monospacedDigit()
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 0.5)
+                                        .background(selected ? Color.white.opacity(0.24) : Color.purple.opacity(0.18), in: Capsule())
+                                        .foregroundStyle(selected ? .white : Color.purple)
+                                }
+                            }
+                            .foregroundStyle(selected ? .white : .secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(selected ? Color.accentColor : Color.clear)
+                            )
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .controlSize(.small)
-                .frame(width: 146)
-
-                Spacer(minLength: 4)
-
-                let qCount = design.agentQuestions.count
-                if qCount > 0 {
-                    Text("\(qCount) Q")
-                        .font(.caption2.weight(.semibold))
-                        .monospacedDigit()
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(Color.purple.opacity(0.16), in: Capsule())
-                        .foregroundStyle(Color.purple)
-                }
+                .padding(2.5)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                 IconButton("xmark", help: "Hide Drawer") {
                     withAnimation(.snappy(duration: 0.18)) { design.showThreadsDrawer = false }
@@ -74,13 +93,22 @@ struct DesignThreadsSidebar: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
 
-            if tab == .threads {
+            switch tab {
+            case .agent:
+                DesignAgentPanel(
+                    document: document,
+                    design: design,
+                    agentHost: agentHost,
+                    fileURL: fileURL,
+                    selectedSummary: selectedSummary
+                )
+            case .threads:
                 threadsContent
-            } else {
+            case .activity:
                 activityContent
             }
         }
-        .frame(width: 288)
+        .frame(width: tab == .agent ? 320 : 288)
         .clipped()
         .background(.bar)
     }

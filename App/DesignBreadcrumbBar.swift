@@ -158,7 +158,7 @@ struct DesignBreadcrumbBar: View {
                 }
             }
             .toggleStyle(.button)
-            .help(design.showThreadsDrawer ? "Hide Threads & Questions list" : "Show running list of Threads & Questions")
+            .help(design.showThreadsDrawer ? "Hide Agent & Threads drawer" : "Show Agent, Threads & Activity drawer")
         }
         .padding(.horizontal, 12)
         .frame(height: 36)

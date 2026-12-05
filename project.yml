@@ -56,6 +56,20 @@ targets:
       - target: DottieQuickLookThumbnail
         embed: true
         codeSign: true
+    postBuildScripts:
+      - name: Embed typecase-agent-host
+        basedOnDependencyAnalysis: false
+        script: |
+          SRC="${PROJECT_DIR}/build/helpers/typecase-agent-host"
+          DST="${TARGET_BUILD_DIR}/${CONTENTS_FOLDER_PATH}/Helpers/typecase-agent-host"
+          if [ -f "$SRC" ]; then
+            mkdir -p "$(dirname "$DST")"
+            cp "$SRC" "$DST"
+            chmod 755 "$DST"
+            if [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ] && [ "${EXPANDED_CODE_SIGN_IDENTITY}" != "-" ]; then
+              /usr/bin/codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY}" -o runtime --timestamp=none "$DST"
+            fi
+          fi
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: tech.phin.dottie
