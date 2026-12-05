@@ -217,7 +217,7 @@ extension DottieFile {
             ?? page.elements.first { $0.kind == .text && $0.text?.trimmingCharacters(in: .whitespaces).caseInsensitiveCompare(page.name) == .orderedSame }
         var above = top
         if title == nil {
-            let y = shapes.isEmpty ? 100.0 : top - 70
+            let y = shapes.isEmpty ? 120.0 : top - 70
             title = try DiagramOps.addShape(&page, kind: .text, frame: nil, at: CGPoint(x: left, y: y), text: page.name,
                                             fill: nil, stroke: nil, roughness: nil, look: DiagramOps.Look(fontSize: 28))
             above = y
@@ -227,7 +227,7 @@ extension DottieFile {
             if let existing = page.elements.first(where: { $0.link == id }) {
                 backID = existing.id
             } else {
-                let y = shapes.isEmpty && newPage ? 40.0 : above - 60
+                let y = shapes.isEmpty && newPage ? 36.0 : above - 84
                 var e = try DiagramOps.addShape(&page, kind: .rectangle, frame: nil, at: CGPoint(x: left, y: y),
                                                 text: "← \(pages[from].name)", fill: nil, stroke: nil, roughness: nil)
                 e.link = id
@@ -241,6 +241,36 @@ extension DottieFile {
             pages[from].elements[k].url = nil
         }
         return DrillIn(page: page.id, title: title!.id, back: backID, newPage: newPage)
+    }
+
+    /// Shortest cross-page link trail from the first page to `pageID`, used as a structural breadcrumb fallback
+    /// when a user switches directly to a nested page without clicking through parent links.
+    public func breadcrumbTrail(to pageID: UUID) -> [UUID] {
+        guard let first = pages.first else { return [] }
+        if first.id == pageID { return [first.id] }
+        guard index(of: pageID) != nil else { return [first.id] }
+        let targetPages = linkTargetPages
+        var queue: [[UUID]] = [[first.id]]
+        var visited: Set<UUID> = [first.id]
+        var cursor = 0
+        while cursor < queue.count {
+            let path = queue[cursor]
+            cursor += 1
+            guard let current = path.last, let doc = page(current) else { continue }
+            var neighbors: [UUID] = []
+            for el in doc.orderedElements {
+                guard let target = el.link, let destPage = targetPages[target],
+                      destPage != current, !visited.contains(destPage) else { continue }
+                visited.insert(destPage)
+                neighbors.append(destPage)
+            }
+            for next in neighbors {
+                let nextPath = path + [next]
+                if next == pageID { return nextPath }
+                queue.append(nextPath)
+            }
+        }
+        return [pageID]
     }
 }
 

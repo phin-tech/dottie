@@ -259,6 +259,70 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
     /// The document revision the link badges were last checked against.
     var fileRevision = -1
 
+    // MARK: Design Mode
+    var canvasMode: CanvasMode = .edit {
+        didSet {
+            if oldValue != canvasMode {
+                designHoverID = nil
+                designHoverPinID = nil
+                designHoverBadge = false
+                designRegionDraft = nil
+                designLassoDraft = []
+                designDraggingRegion = false
+                designPressedShapeID = nil
+                needsDisplay = true
+                window?.invalidateCursorRects(for: self)
+            }
+        }
+    }
+    var designCommentArmed = false {
+        didSet { if oldValue != designCommentArmed { window?.invalidateCursorRects(for: self) } }
+    }
+    var designLassoArmed = false {
+        didSet { if oldValue != designLassoArmed { window?.invalidateCursorRects(for: self) } }
+    }
+    var designThreads: [DesignThread] = [] { didSet { if oldValue != designThreads { needsDisplay = true } } }
+    var activeDesignThreadID: UUID? { didSet { if oldValue != activeDesignThreadID { needsDisplay = true } } }
+    var onViewportChange: ((CGPoint, CGFloat) -> Void)?
+    var onOpenDesignThread: ((UUID) -> Void)?
+    var onStartDesignComment: ((DesignThread.Anchor, CGPoint) -> Void)?
+    var onDismissDesignThread: (() -> Void)?
+    var onDesignDrillIn: ((UUID, UUID) -> Void)?
+    var onToggleDesignCommentArmed: (() -> Void)?
+    var onToggleDesignLassoArmed: (() -> Void)?
+    var onDesignMenuAction: ((DesignMenuAction) -> Void)?
+
+    private var designHoverID: UUID? {
+        didSet {
+            if oldValue != designHoverID {
+                needsDisplay = true
+                window?.invalidateCursorRects(for: self)
+            }
+        }
+    }
+    private var designHoverPinID: UUID? {
+        didSet {
+            if oldValue != designHoverPinID {
+                needsDisplay = true
+                window?.invalidateCursorRects(for: self)
+            }
+        }
+    }
+    private var designHoverBadge = false {
+        didSet {
+            if oldValue != designHoverBadge {
+                needsDisplay = true
+                window?.invalidateCursorRects(for: self)
+            }
+        }
+    }
+    private var designRegionDraft: CGRect?
+    private var designLassoDraft: [CGPoint] = []
+    private var designPressModelPoint: CGPoint = .zero
+    private var designPressedShapeID: UUID?
+    private var designDraggingRegion = false
+    private var designHandledPress = false
+
     private let handleSize: CGFloat = 8
     /// Handle size in model units so handles stay the same size on screen at any zoom.
     var hs: CGFloat { handleSize / zoom }
@@ -267,6 +331,331 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
     override var acceptsFirstResponder: Bool { true }
 
     // MARK: Drawing
+
+    // MARK: Design Mode Interaction & Overlay
+
+    private func pinPoint(for el: Element) -> CGPoint {
+        let r = el.kind == .connector ? Connector.bounds(of: el, in: model, index: model.elementIndex) : el.rotatedBounds
+        return CGPoint(x: r.maxX, y: r.minY)
+    }
+
+    private func hoverCommentBadgeCenter(for el: Element) -> CGPoint {
+        let r = el.kind == .connector ? Connector.bounds(of: el, in: model, index: model.elementIndex) : el.rotatedBounds
+        return CGPoint(x: r.maxX - 10 / zoom, y: r.maxY - 10 / zoom)
+    }
+
+    private func designPinHit(_ p: CGPoint) -> UUID? {
+        let radius = 15 / zoom
+        for t in designThreads.reversed() {
+            let pt = t.pinPoint(in: model)
+            if hypot(p.x - pt.x, p.y - pt.y) <= radius { return t.id }
+        }
+        return nil
+    }
+
+    private func designHoveringLinkedShape() -> Bool {
+        guard let hid = designHoverID,
+              let el = model.elements.first(where: { $0.id == hid }) else { return false }
+        return el.link != nil || el.outsideLink != nil
+    }
+
+    private func handleDesignMouseDown(_ event: NSEvent) {
+        let p = point(event)
+        designPressModelPoint = p
+        designDraggingRegion = false
+        designRegionDraft = nil
+        designPressedShapeID = nil
+        designHandledPress = false
+
+        if let tid = designPinHit(p) {
+            designHandledPress = true
+            onOpenDesignThread?(tid)
+            return
+        }
+        // Quick '+' comment badge on a hovered linked shape.
+        if let hid = designHoverID,
+           let el = model.elements.first(where: { $0.id == hid }),
+           (el.link != nil || el.outsideLink != nil) {
+            let badge = hoverCommentBadgeCenter(for: el)
+            if hypot(p.x - badge.x, p.y - badge.y) <= 13 / zoom {
+                designHandledPress = true
+                selection = [hid]
+                onStartDesignComment?(.element(hid), pinPoint(for: el))
+                return
+            }
+        }
+        designPressedShapeID = spatial.element(at: p, in: model, skipping: hiddenInEditor, tolerance: 8 / zoom)?.id
+    }
+
+    private func handleDesignMouseDragged(_ event: NSEvent) {
+        guard !designHandledPress else { return }
+        let raw = convert(event.locationInWindow, from: nil)
+        if !designDraggingRegion {
+            guard hypot(raw.x - pressPoint.x, raw.y - pressPoint.y) >= 6 else { return }
+            designDraggingRegion = true
+            if designLassoArmed { designLassoDraft = [designPressModelPoint] }
+        }
+        let q = point(event)
+        if designLassoArmed {
+            if let last = designLassoDraft.last {
+                if hypot(q.x - last.x, q.y - last.y) >= 4 / zoom {
+                    designLassoDraft.append(q)
+                }
+            } else {
+                designLassoDraft = [q]
+            }
+        } else {
+            designRegionDraft = CGRect(
+                x: min(designPressModelPoint.x, q.x),
+                y: min(designPressModelPoint.y, q.y),
+                width: abs(q.x - designPressModelPoint.x),
+                height: abs(q.y - designPressModelPoint.y)
+            )
+        }
+        needsDisplay = true
+    }
+
+    private func handleDesignMouseUp(_ event: NSEvent) {
+        defer {
+            designDraggingRegion = false
+            designRegionDraft = nil
+            designLassoDraft = []
+            designPressedShapeID = nil
+            designHandledPress = false
+            needsDisplay = true
+        }
+        if designHandledPress { return }
+        if designDraggingRegion, designLassoArmed, designLassoDraft.count >= 3,
+           let bounds = DesignThread.boundingRect(of: designLassoDraft), bounds.width > 4, bounds.height > 4 {
+            onStartDesignComment?(.lasso(designLassoDraft), CGPoint(x: bounds.maxX, y: bounds.minY))
+            return
+        }
+        if designDraggingRegion, let rect = designRegionDraft, rect.width > 4, rect.height > 4 {
+            onStartDesignComment?(.region(rect), CGPoint(x: rect.maxX, y: rect.minY))
+            return
+        }
+        if let id = designPressedShapeID, let el = model.elements.first(where: { $0.id == id }) {
+            if designCommentArmed || event.modifierFlags.contains(.option) {
+                selection = [id]
+                onStartDesignComment?(.element(id), pinPoint(for: el))
+                return
+            }
+            if let linkTarget = el.link {
+                let sourcePage = model.id
+                let targetPage = findPage?(linkTarget)
+                if jump(to: linkTarget), let targetPage, targetPage != sourcePage {
+                    onDesignDrillIn?(sourcePage, targetPage)
+                }
+                return
+            }
+            if let outside = el.outsideLink {
+                onOpenOutsideLink?(outside)
+                return
+            }
+            selection = [id]
+            onStartDesignComment?(.element(id), pinPoint(for: el))
+            return
+        }
+        if designCommentArmed {
+            onStartDesignComment?(.point(designPressModelPoint), designPressModelPoint)
+        } else {
+            selection = []
+            onDismissDesignThread?()
+        }
+    }
+
+    private func drawDesignOverlay(_ ctx: CGContext, accent: NSColor) {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+
+        // 1. Existing region & lasso highlights
+        for t in designThreads {
+            let isActive = t.id == activeDesignThreadID
+            let isHovered = t.id == designHoverPinID
+            let isDraft = t.status == .open && t.submittedAt == nil
+            let color = designStatusColor(t.status, accent: accent)
+            let fillAlpha: CGFloat = isActive ? 0.14 : (isHovered ? 0.10 : (t.status == .resolved ? 0.035 : 0.06))
+            let strokeAlpha: CGFloat = isActive ? 0.92 : (isHovered ? 0.78 : (isDraft ? 0.48 : (t.status == .resolved ? 0.35 : 0.58)))
+            switch t.anchor {
+            case .region(let rect):
+                ctx.saveGState()
+                ctx.setFillColor(color.withAlphaComponent(fillAlpha).cgColor)
+                ctx.fill(rect)
+                ctx.setStrokeColor(color.withAlphaComponent(strokeAlpha).cgColor)
+                ctx.setLineWidth((isActive ? 2.0 : 1.25) / zoom)
+                ctx.setLineDash(phase: 0, lengths: [6 / zoom, 4 / zoom])
+                ctx.stroke(rect)
+                ctx.restoreGState()
+            case .lasso(let pts) where pts.count >= 3:
+                ctx.saveGState()
+                ctx.beginPath()
+                ctx.addLines(between: pts)
+                ctx.closePath()
+                ctx.setFillColor(color.withAlphaComponent(fillAlpha).cgColor)
+                ctx.fillPath()
+                ctx.beginPath()
+                ctx.addLines(between: pts)
+                ctx.closePath()
+                ctx.setStrokeColor(color.withAlphaComponent(strokeAlpha).cgColor)
+                ctx.setLineWidth((isActive ? 2.0 : 1.25) / zoom)
+                ctx.setLineDash(phase: 0, lengths: [6 / zoom, 4 / zoom])
+                ctx.strokePath()
+                ctx.restoreGState()
+            default:
+                continue
+            }
+        }
+
+        // 2. Active hover ring + quick '+' comment affordance on linked shapes
+        if let hid = designHoverID, let el = model.elements.first(where: { $0.id == hid }) {
+            let r = el.kind == .connector ? Connector.bounds(of: el, in: model, index: model.elementIndex) : el.rotatedBounds
+            let isLinked = el.link != nil || el.outsideLink != nil
+            ctx.saveGState()
+            ctx.setStrokeColor(accent.withAlphaComponent(isLinked ? 0.85 : 0.45).cgColor)
+            ctx.setLineWidth((isLinked ? 2.0 : 1.4) / zoom)
+            ctx.stroke(r.insetBy(dx: -3 / zoom, dy: -3 / zoom))
+            ctx.restoreGState()
+
+            if isLinked {
+                let c = hoverCommentBadgeCenter(for: el)
+                ctx.saveGState()
+                ctx.translateBy(x: c.x, y: c.y)
+                ctx.scaleBy(x: 1 / zoom, y: 1 / zoom)
+                let rad: CGFloat = designHoverBadge ? 10.5 : 9.5
+                let circle = CGRect(x: -rad, y: -rad, width: rad * 2, height: rad * 2)
+                ctx.setShadow(offset: CGSize(width: 0, height: -1), blur: 3,
+                              color: NSColor.black.withAlphaComponent(isDark ? 0.45 : 0.18).cgColor)
+                ctx.setFillColor((designHoverBadge ? accent : NSColor.windowBackgroundColor.withAlphaComponent(0.96)).cgColor)
+                ctx.fillEllipse(in: circle)
+                ctx.setShadow(offset: .zero, blur: 0, color: nil)
+                ctx.setStrokeColor((designHoverBadge ? canvasBackground : accent).cgColor)
+                ctx.setLineWidth(1.5)
+                ctx.strokeEllipse(in: circle)
+                // Crisp screen-space '+' glyph
+                ctx.setStrokeColor((designHoverBadge ? NSColor.white : accent).cgColor)
+                ctx.setLineWidth(1.6)
+                ctx.setLineCap(.round)
+                let arm: CGFloat = 3.8
+                ctx.move(to: CGPoint(x: -arm, y: 0)); ctx.addLine(to: CGPoint(x: arm, y: 0))
+                ctx.move(to: CGPoint(x: 0, y: -arm)); ctx.addLine(to: CGPoint(x: 0, y: arm))
+                ctx.strokePath()
+                ctx.restoreGState()
+            }
+        }
+
+        // 3. Numbered comment pins (drawn in 1:1 screen points so typography & rings stay crisp at every zoom level)
+        for (idx, t) in designThreads.enumerated() {
+            let pt = t.pinPoint(in: model)
+            let isActive = t.id == activeDesignThreadID
+            let isHovered = t.id == designHoverPinID
+            let isDraft = t.status == .open && t.submittedAt == nil
+            let isResolved = t.status == .resolved
+            let isWorking = t.status == .working
+            let rad: CGFloat = isActive ? 13.0 : (isHovered ? 12.0 : 11.0)
+            let fill = designStatusColor(t.status, accent: accent)
+
+            ctx.saveGState()
+            ctx.translateBy(x: pt.x, y: pt.y)
+            ctx.scaleBy(x: 1 / zoom, y: 1 / zoom)
+
+            // Outer status/focus halo
+            if isActive || isWorking || isHovered {
+                let haloRad = rad + (isActive ? 4.0 : 3.0)
+                let haloRect = CGRect(x: -haloRad, y: -haloRad, width: haloRad * 2, height: haloRad * 2)
+                let haloAlpha: CGFloat = isActive ? 0.28 : (isWorking ? 0.24 : 0.16)
+                ctx.setFillColor(fill.withAlphaComponent(haloAlpha).cgColor)
+                ctx.fillEllipse(in: haloRect)
+            }
+
+            let circle = CGRect(x: -rad, y: -rad, width: rad * 2, height: rad * 2)
+            ctx.setShadow(offset: CGSize(width: 0, height: -1.5), blur: isActive ? 6 : 4,
+                          color: NSColor.black.withAlphaComponent(isDark ? 0.5 : 0.24).cgColor)
+            let fillAlpha: CGFloat = isResolved ? 0.72 : (isDraft ? 0.84 : 1.0)
+            ctx.setFillColor(fill.withAlphaComponent(fillAlpha).cgColor)
+            ctx.fillEllipse(in: circle)
+            ctx.setShadow(offset: .zero, blur: 0, color: nil)
+
+            // Cutout border adapts to canvas theme for crisp legibility in both light and dark modes
+            let ringColor = isDark ? canvasBackground.blended(withFraction: 0.25, of: .white) ?? canvasBackground : NSColor.white
+            ctx.setStrokeColor(ringColor.cgColor)
+            ctx.setLineWidth(isActive ? 2.25 : 1.75)
+            if isDraft {
+                ctx.setLineDash(phase: 0, lengths: [3.0, 2.0])
+            }
+            ctx.strokeEllipse(in: circle)
+            ctx.setLineDash(phase: 0, lengths: [])
+
+            if isResolved {
+                // Crisp checkmark for resolved pins
+                ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.95).cgColor)
+                ctx.setLineWidth(1.8)
+                ctx.setLineCap(.round)
+                ctx.setLineJoin(.round)
+                ctx.move(to: CGPoint(x: -3.5, y: 0.2))
+                ctx.addLine(to: CGPoint(x: -1.0, y: 2.8))
+                ctx.addLine(to: CGPoint(x: 3.8, y: -2.6))
+                ctx.strokePath()
+            } else {
+                let num = "\(idx + 1)" as NSString
+                let fontSize: CGFloat = idx >= 9 ? 9.5 : 10.5
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .bold),
+                    .foregroundColor: NSColor.white,
+                ]
+                let sz = num.size(withAttributes: attrs)
+                num.draw(at: CGPoint(x: -sz.width / 2, y: -sz.height / 2), withAttributes: attrs)
+            }
+            ctx.restoreGState()
+        }
+
+        // 4. Live region marquee or freehand lasso while dragging
+        if designLassoDraft.count >= 2 {
+            // Highlight shapes currently captured inside the lasso polygon.
+            if designLassoDraft.count >= 3 {
+                let visible = Set(model.layers.filter(\.visible).map(\.id))
+                ctx.saveGState()
+                ctx.setStrokeColor(accent.withAlphaComponent(0.75).cgColor)
+                ctx.setLineWidth(2 / zoom)
+                for el in model.elements where visible.contains(el.layerID) && el.kind != .connector {
+                    if DesignThread.polygon(designLassoDraft, intersects: el.rotatedBounds) {
+                        ctx.stroke(el.rotatedBounds.insetBy(dx: -3 / zoom, dy: -3 / zoom))
+                    }
+                }
+                ctx.restoreGState()
+            }
+            ctx.saveGState()
+            ctx.beginPath()
+            ctx.addLines(between: designLassoDraft)
+            ctx.closePath()
+            ctx.setFillColor(accent.withAlphaComponent(0.10).cgColor)
+            ctx.fillPath()
+            ctx.beginPath()
+            ctx.addLines(between: designLassoDraft)
+            ctx.closePath()
+            ctx.setStrokeColor(accent.cgColor)
+            ctx.setLineWidth(1.6 / zoom)
+            ctx.setLineDash(phase: 0, lengths: [6 / zoom, 4 / zoom])
+            ctx.strokePath()
+            ctx.restoreGState()
+        } else if let draft = designRegionDraft {
+            ctx.saveGState()
+            ctx.setFillColor(accent.withAlphaComponent(0.10).cgColor)
+            ctx.fill(draft)
+            ctx.setStrokeColor(accent.cgColor)
+            ctx.setLineWidth(1.5 / zoom)
+            ctx.setLineDash(phase: 0, lengths: [6 / zoom, 4 / zoom])
+            ctx.stroke(draft)
+            ctx.restoreGState()
+        }
+    }
+
+    private func designStatusColor(_ status: DesignThread.Status, accent: NSColor) -> NSColor {
+        switch status {
+        case .open: accent
+        case .working: .systemOrange
+        case .answered: .systemGreen
+        case .resolved: .systemGray
+        }
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
@@ -464,6 +853,9 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
             }
         }
         drawLinkBadges(ctx, accent: accent)
+        if canvasMode == .design {
+            drawDesignOverlay(ctx, accent: accent)
+        }
         if let m = marqueeRect {
             ctx.setFillColor(accent.withAlphaComponent(0.08).cgColor)
             ctx.fill(m)
@@ -647,8 +1039,29 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
         if !trackingAreas.contains(pointerTracking) { addTrackingArea(pointerTracking) }
     }
 
-    override func mouseMoved(with event: NSEvent) { rulerCursor = convert(event.locationInWindow, from: nil) }
-    override func mouseExited(with event: NSEvent) { rulerCursor = nil }
+    override func mouseMoved(with event: NSEvent) {
+        rulerCursor = convert(event.locationInWindow, from: nil)
+        if canvasMode == .design {
+            let p = point(event)
+            designHoverPinID = designPinHit(p)
+            let hitEl = spatial.element(at: p, in: model, skipping: hiddenInEditor, tolerance: 8 / zoom)
+            designHoverID = hitEl?.id
+            if let el = hitEl, el.link != nil || el.outsideLink != nil {
+                let badge = hoverCommentBadgeCenter(for: el)
+                designHoverBadge = hypot(p.x - badge.x, p.y - badge.y) <= 13 / zoom
+            } else {
+                designHoverBadge = false
+            }
+        }
+    }
+    override func mouseExited(with event: NSEvent) {
+        rulerCursor = nil
+        if canvasMode == .design {
+            designHoverID = nil
+            designHoverPinID = nil
+            designHoverBadge = false
+        }
+    }
 
     /// The guide under a model-space point (within a few screen pixels), if any.
     func guideHit(_ p: CGPoint) -> (vertical: Bool, index: Int)? {
@@ -1016,6 +1429,7 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
         needsDisplay = true
         layoutEditor()
         onZoomChange?(zoom)
+        onViewportChange?(pan, zoom)
     }
 
     /// Where an element's text is edited, matching where the renderer draws it: a connector's label at the
@@ -1626,6 +2040,9 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
         linkSources = nil
         let clickPoint = point(event)
         contextMenuPoint = clickPoint
+        if canvasMode == .design {
+            return designContextMenu(at: clickPoint)
+        }
         if let hit = spatial.element(at: clickPoint, in: model, skipping: hiddenInEditor) {
             if !selection.contains(hit.id) { selection = model.expandingGroups([hit.id]) }
         } else {
@@ -1635,6 +2052,111 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
         guard let actions = editorActions?(selection) else { return nil }
         if selection.isEmpty { fillCanvasMenu(menu, actions, at: clickPoint) } else { fillSelectionMenu(menu, actions) }
         return menu
+    }
+
+    private func designContextMenu(at p: CGPoint) -> NSMenu {
+        let menu = NSMenu()
+        func addItem(_ title: String, symbol: String? = nil, action: @escaping () -> Void) {
+            let item = NSMenuItem(title: title, action: #selector(runDesignMenuAction(_:)), keyEquivalent: "")
+            item.target = self
+            item.symbolImage = symbol
+            item.representedObject = action
+            menu.addItem(item)
+        }
+
+        // 1. Right-click on a comment pin
+        if let tid = designPinHit(p), let thread = designThreads.first(where: { $0.id == tid }) {
+            addItem("Open Thread", symbol: "bubble.left.and.text.bubble.right") { [weak self] in
+                self?.onDesignMenuAction?(.openThread(tid))
+            }
+            let isResolved = thread.status == .resolved
+            addItem(isResolved ? "Reopen Comment" : "Resolve Comment",
+                    symbol: isResolved ? "arrow.uturn.backward.circle" : "checkmark.circle") { [weak self] in
+                self?.onDesignMenuAction?(.toggleResolveThread(tid))
+            }
+            menu.addItem(.separator())
+            addItem("Delete Comment", symbol: "trash") { [weak self] in
+                self?.onDesignMenuAction?(.deleteThread(tid))
+            }
+            return menu
+        }
+
+        // 2. Right-click on a shape
+        if let hit = spatial.element(at: p, in: model, skipping: hiddenInEditor, tolerance: 8 / zoom) {
+            selection = [hit.id]
+            let pin = pinPoint(for: hit)
+            let name = hit.text?.split(separator: "\n").first.map(String.init) ?? hit.kind.rawValue.capitalized
+
+            if let linkTarget = hit.link {
+                addItem("Drill In", symbol: "arrow.down.right.square") { [weak self] in
+                    guard let self else { return }
+                    let src = self.model.id
+                    let dst = self.findPage?(linkTarget)
+                    if self.jump(to: linkTarget), let dst, dst != src {
+                        self.onDesignDrillIn?(src, dst)
+                    }
+                }
+                menu.addItem(.separator())
+            } else if let outside = hit.outsideLink {
+                addItem("Open Link", symbol: "arrow.up.right.square") { [weak self] in
+                    self?.onOpenOutsideLink?(outside)
+                }
+                menu.addItem(.separator())
+            }
+
+            addItem("Add Comment…", symbol: "bubble.left") { [weak self] in
+                self?.onDesignMenuAction?(.startComment(anchor: .element(hit.id), fallback: pin, presetIntent: nil, presetText: nil))
+            }
+            addItem("Ask Agent to Explain", symbol: "questionmark.circle") { [weak self] in
+                self?.onDesignMenuAction?(.startComment(anchor: .element(hit.id), fallback: pin, presetIntent: .explain,
+                                                        presetText: "Explain what \"\(name)\" does and how it fits into the system."))
+            }
+            addItem("Ask Agent to Drill Down", symbol: "arrow.down.right.square") { [weak self] in
+                self?.onDesignMenuAction?(.startComment(anchor: .element(hit.id), fallback: pin, presetIntent: .drillDown,
+                                                        presetText: "Drill into \"\(name)\" by creating a detailed sub-page with drill_in."))
+            }
+            addItem("Request Change…", symbol: "wand.and.stars") { [weak self] in
+                self?.onDesignMenuAction?(.startComment(anchor: .element(hit.id), fallback: pin, presetIntent: .change, presetText: ""))
+            }
+            menu.addItem(.separator())
+            addItem("Copy Element ID", symbol: "doc.on.doc") {
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.setString(hit.id.uuidString, forType: .string)
+            }
+            addItem("Switch to Edit Mode", symbol: "pencil") { [weak self] in
+                self?.onDesignMenuAction?(.switchToEditMode)
+            }
+            return menu
+        }
+
+        // 3. Right-click on empty canvas
+        addItem("Add Comment Here…", symbol: "bubble.left") { [weak self] in
+            self?.onDesignMenuAction?(.startComment(anchor: .point(p), fallback: p, presetIntent: nil, presetText: nil))
+        }
+        menu.addItem(.separator())
+        addItem("Send Pending Comments to Agent", symbol: "paperplane.fill") { [weak self] in
+            self?.onDesignMenuAction?(.submitPending)
+        }
+        addItem("Copy Agent Prompt", symbol: "doc.on.doc") { [weak self] in
+            self?.onDesignMenuAction?(.copyPrompt)
+        }
+        addItem("Toggle Threads & Questions Drawer", symbol: "sidebar.trailing") { [weak self] in
+            self?.onDesignMenuAction?(.toggleThreadsDrawer)
+        }
+        menu.addItem(.separator())
+        let fitItem = NSMenuItem(title: "Zoom to Fit", action: #selector(zoomToFit(_:)), keyEquivalent: "")
+        fitItem.target = self
+        fitItem.symbolImage = "arrow.up.left.and.arrow.down.right"
+        menu.addItem(fitItem)
+        addItem("Switch to Edit Mode", symbol: "pencil") { [weak self] in
+            self?.onDesignMenuAction?(.switchToEditMode)
+        }
+        return menu
+    }
+
+    @objc private func runDesignMenuAction(_ sender: NSMenuItem) {
+        (sender.representedObject as? () -> Void)?()
     }
 
     private func selectionMenuHeader(for elements: [Element]) -> String {
@@ -1971,10 +2493,16 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
     }
 
     override func resetCursorRects() {
-        if linkSources != nil, !spaceDown {
-            addCursorRect(bounds, cursor: .crosshair)
-        } else if spaceDown {
+        if spaceDown {
             addCursorRect(bounds, cursor: gesture.map { if case .panning = $0 { return true } else { return false } } == true ? .closedHand : .openHand)
+        } else if linkSources != nil {
+            addCursorRect(bounds, cursor: .crosshair)
+        } else if canvasMode == .design {
+            if designCommentArmed || designLassoArmed {
+                addCursorRect(bounds, cursor: .crosshair)
+            } else if designHoverPinID != nil || designHoverBadge || designHoveringLinkedShape() {
+                addCursorRect(bounds, cursor: .pointingHand)
+            }
         }
     }
 
@@ -2050,6 +2578,10 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
             window?.invalidateCursorRects(for: self)
             return
         }
+        if canvasMode == .design {
+            handleDesignMouseDown(event)
+            return
+        }
         if playhead != nil { return }
         if tool.behavior.editsSelection, let view = posedCameraView, let hit = cameraHit(point(event), view) {
             gesture = .camera(corner: hit, original: view, start: point(event))
@@ -2090,6 +2622,10 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
         if case .panning? = gesture {
             let raw = convert(event.locationInWindow, from: nil)
             pan = CGPoint(x: panAnchor.pan.x + raw.x - panAnchor.raw.x, y: panAnchor.pan.y + raw.y - panAnchor.raw.y)
+            return
+        }
+        if canvasMode == .design {
+            handleDesignMouseDragged(event)
             return
         }
         if playhead != nil { return }
@@ -2286,6 +2822,15 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if canvasMode == .design {
+            if case .panning? = gesture {
+                gesture = nil
+                if spaceDown { window?.invalidateCursorRects(for: self) }
+                return
+            }
+            handleDesignMouseUp(event)
+            return
+        }
         if playhead != nil, gesture == nil { return }
         if case .camera(_, let original, _)? = gesture {
             if let draft = cameraDraft, draft != original { onCameraEdit?(draft) }
@@ -2397,6 +2942,25 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
         if event.keyCode == 49, plain { // space: hold to pan
             if !event.isARepeat { spaceDown = true }
             return
+        }
+        if canvasMode == .design {
+            let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            if event.keyCode == 53 { // Esc: dismiss popover or disarm comment/lasso
+                if designCommentArmed { onToggleDesignCommentArmed?() }
+                if designLassoArmed { onToggleDesignLassoArmed?() }
+                onDismissDesignThread?()
+                return
+            }
+            if event.keyCode == 18, mods == [.shift] { return zoomToFit(nil) }
+            if plain, event.charactersIgnoringModifiers?.lowercased() == "c" {
+                onToggleDesignCommentArmed?()
+                return
+            }
+            if plain, event.charactersIgnoringModifiers?.lowercased() == "l" {
+                onToggleDesignLassoArmed?()
+                return
+            }
+            return super.keyDown(with: event)
         }
         if flowDraft != nil, !event.modifierFlags.contains(.command) { finishFlowchart() } // ⌘ let go unseen
         if event.keyCode == 53, flowDraft != nil { cancelFlowchart(); return } // escape drops the nodes being grown
@@ -2754,6 +3318,19 @@ struct CanvasView: NSViewRepresentable {
     @Binding var jumpRequest: JumpRequest?
     @Binding var zoomRequest: ZoomRequest?
     var onZoomChange: (CGFloat) -> Void = { _ in }
+    var onViewportChange: (CGPoint, CGFloat) -> Void = { _, _ in }
+    var canvasMode: CanvasMode = .edit
+    var designCommentArmed: Bool = false
+    var designLassoArmed: Bool = false
+    var designThreads: [DesignThread] = []
+    var activeDesignThreadID: UUID? = nil
+    var onOpenDesignThread: (UUID) -> Void = { _ in }
+    var onStartDesignComment: (DesignThread.Anchor, CGPoint) -> Void = { _, _ in }
+    var onDismissDesignThread: () -> Void = {}
+    var onDesignDrillIn: (UUID, UUID) -> Void = { _, _ in }
+    var onToggleDesignCommentArmed: () -> Void = {}
+    var onToggleDesignLassoArmed: () -> Void = {}
+    var onDesignMenuAction: (DesignMenuAction) -> Void = { _ in }
     /// Where the drawing is saved, for links to other drawings.
     var fileURL: URL?
     var playhead: Double?
@@ -2773,6 +3350,7 @@ struct CanvasView: NSViewRepresentable {
         v.onToolChange = { t in DispatchQueue.main.async { tool = t } }
         v.onSelectionChange = { sel in DispatchQueue.main.async { selection = sel } }
         v.onZoomChange = { z in DispatchQueue.main.async { onZoomChange(z) } }
+        v.onViewportChange = { p, z in DispatchQueue.main.async { onViewportChange(p, z) } }
         v.onShowPage = { [document, weak v] page in
             guard document.file.index(of: page) != nil else { return }
             document.currentPageID = page
@@ -2809,6 +3387,18 @@ struct CanvasView: NSViewRepresentable {
         v.onOpenOutsideLink = { [fileURL] in OutsideLinks.open($0, from: fileURL) }
         v.outsideLinkBroken = { [fileURL] in OutsideLinks.isBroken($0, from: fileURL) }
         v.showsSymbol = document.editingSymbol != nil
+        v.canvasMode = canvasMode
+        v.designCommentArmed = designCommentArmed
+        v.designLassoArmed = designLassoArmed
+        v.designThreads = designThreads
+        v.activeDesignThreadID = activeDesignThreadID
+        v.onOpenDesignThread = onOpenDesignThread
+        v.onStartDesignComment = onStartDesignComment
+        v.onDismissDesignThread = onDismissDesignThread
+        v.onDesignDrillIn = onDesignDrillIn
+        v.onToggleDesignCommentArmed = onToggleDesignCommentArmed
+        v.onToggleDesignLassoArmed = onToggleDesignLassoArmed
+        v.onDesignMenuAction = onDesignMenuAction
         if let t = pose {
             if v.poseSource != document.model || v.poseTime != t {
                 v.poseSource = document.model

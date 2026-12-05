@@ -11,7 +11,10 @@ delete_element and add_connector. Set sketchy=false for a precise, clean look. F
 or many computed edits, write one JavaScript program and call run_script; script_api (or the resource \
 dottie://script-api) documents the `dottie` object it uses. For interactive pages (states, traffic, \
 capacity, gauges), start from a worked example: script_api with example, or the resources dottie://examples/<name>. \
-Dottie presents scenarios: choose numbers that make the story clear.
+Dottie presents scenarios: choose numbers that make the story clear. For interactive system design in Design mode, \
+use drill_in (optionally with nodes and edges) to link high-level boxes to deeper sub-pages, add_comment to pin \
+questions or assumptions directly to shapes, and list_comments, reply_comment, resolve_comment and wait_for_comments \
+to iterate on comments pinned to elements or canvas regions.
 """
 
 let server = Server(

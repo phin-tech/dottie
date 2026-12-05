@@ -15,6 +15,14 @@ struct ContentView: View {
     @AppStorage(Pref.routing) private var prefRouting = Pref.routingDefault
     @State private var showInspector = true
     @State var showLibrary = false
+    @State var canvasMode: CanvasMode = .edit
+    @State private var savedShowInspector = true
+    @State private var savedShowLibrary = false
+    @StateObject private var designState = DesignModeState()
+    @State private var viewportPan: CGPoint = .zero
+    @State private var viewportZoom: CGFloat = 1
+    @State private var designPopoverSize: CGSize = DesignThreadPopover.compactSize
+    @State private var designPopoverOffset: CGSize = .zero
     @State var showCommandPalette = false
     @AppStorage(Pref.showRulers) private var showRulers = false
     @AppStorage(Pref.showGrid) private var showGrid = true
@@ -79,21 +87,143 @@ struct ContentView: View {
                     }
                     Divider()
                 }
-                ContextBar(document: document, style: selectionStyle, tool: tool, undoManager: undoManager,
-                           styleInspectorVisible: showInspector && sidebarTab == .style,
-                           actions: editorActions,
-                           onResetStyle: resetNewStyle,
-                           onOpenPalette: { showCommandPalette = true })
+                if canvasMode == .design {
+                    DesignBreadcrumbBar(
+                        document: document,
+                        design: designState,
+                        fileURL: fileURL,
+                        onBack: { NSApp.sendAction(#selector(CanvasNSView.jumpBack(_:)), to: nil, from: nil) },
+                        onForward: { NSApp.sendAction(#selector(CanvasNSView.jumpForward(_:)), to: nil, from: nil) },
+                        onSelectPage: { pid in
+                            document.currentPageID = pid
+                            designState.syncBreadcrumb(for: pid, in: document.file)
+                            designState.dismissPopover()
+                        }
+                    )
+                } else {
+                    ContextBar(document: document, style: selectionStyle, tool: tool, undoManager: undoManager,
+                               styleInspectorVisible: showInspector && sidebarTab == .style,
+                               actions: editorActions,
+                               onResetStyle: resetNewStyle,
+                               onOpenPalette: { showCommandPalette = true })
+                }
                 Divider()
-                CanvasView(document: document, tool: $tool, selection: $selection, style: newStyle, routing: newRouting,
-                           activeLayerID: activeLayer, placeRequest: $placeRequest, showRulers: showRulers,
-                           showGrid: showGrid, jumpRequest: $jumpRequest, zoomRequest: $zoomRequest,
-                           onZoomChange: { canvasZoom = $0 },
-                           fileURL: fileURL,
-                           playhead: document.model.timeline == nil || !playing ? nil : playhead,
-                           pose: poseTime,
-                           onExitPreview: { playing = false; playhead = nil },
-                           editorActions: { editorActions(for: $0) })
+                GeometryReader { geo in
+                    ZStack(alignment: .topLeading) {
+                        CanvasView(document: document, tool: $tool, selection: $selection, style: newStyle, routing: newRouting,
+                                   activeLayerID: activeLayer, placeRequest: $placeRequest, showRulers: showRulers,
+                                   showGrid: showGrid, jumpRequest: $jumpRequest, zoomRequest: $zoomRequest,
+                                   onZoomChange: { canvasZoom = $0 },
+                                   onViewportChange: { pan, zoom in
+                                       viewportPan = pan
+                                       viewportZoom = zoom
+                                   },
+                                   canvasMode: canvasMode,
+                                   designCommentArmed: designState.commentArmed,
+                                   designLassoArmed: designState.lassoArmed,
+                                   designThreads: designState.visibleThreads(on: document.currentPageID),
+                                   activeDesignThreadID: designState.activeThreadID,
+                                   onOpenDesignThread: { id in designState.openThread(id) },
+                                   onStartDesignComment: { anchor, pt in
+                                       designState.startDraft(anchor: anchor, fallbackPoint: pt, on: document.currentPageID)
+                                   },
+                                   onDismissDesignThread: { designState.dismissPopover() },
+                                   onDesignDrillIn: { src, dst in
+                                       designState.pushBreadcrumb(from: src, to: dst, in: document.file)
+                                       designState.dismissPopover()
+                                   },
+                                   onToggleDesignCommentArmed: { designState.commentArmed.toggle() },
+                                   onToggleDesignLassoArmed: { designState.lassoArmed.toggle() },
+                                   onDesignMenuAction: handleDesignMenuAction,
+                                   fileURL: fileURL,
+                                   playhead: document.model.timeline == nil || !playing ? nil : playhead,
+                                   pose: poseTime,
+                                   onExitPreview: { playing = false; playhead = nil },
+                                   editorActions: { editorActions(for: $0) })
+
+                        if canvasMode == .design, let anchorPt = designPopoverAnchorPoint {
+                            let viewPt = CGPoint(x: anchorPt.x * viewportZoom + viewportPan.x,
+                                                 y: anchorPt.y * viewportZoom + viewportPan.y)
+                            let maxW = max(DesignThreadPopover.minSize.width, geo.size.width - 32)
+                            let maxH = max(DesignThreadPopover.minSize.height, geo.size.height - 32)
+                            let cardW = min(max(designPopoverSize.width, DesignThreadPopover.minSize.width), maxW)
+                            let cardH = min(max(designPopoverSize.height, DesignThreadPopover.minSize.height), maxH)
+                            let baseX = min(max(viewPt.x + 18, 16), max(16, geo.size.width - cardW - 16))
+                            let baseY = min(max(viewPt.y - 16, 16), max(16, geo.size.height - cardH - 16))
+                            let x = min(max(baseX + designPopoverOffset.width, 8), max(8, geo.size.width - cardW - 8))
+                            let y = min(max(baseY + designPopoverOffset.height, 8), max(8, geo.size.height - cardH - 8))
+                            DesignThreadPopover(
+                                document: document,
+                                design: designState,
+                                fileURL: fileURL,
+                                popoverSize: $designPopoverSize,
+                                dragOffset: $designPopoverOffset,
+                                maxSize: CGSize(width: maxW, height: maxH),
+                                undoManager: undoManager,
+                                onJumpToPage: { pid in document.currentPageID = pid }
+                            )
+                            .offset(x: x, y: y)
+                            .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topLeading)))
+                        }
+
+                        if canvasMode == .design, let note = designState.activeNotification {
+                            HStack(spacing: 8) {
+                                Image(systemName: note.icon)
+                                    .font(.callout)
+                                    .foregroundStyle(note.tint)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(note.title)
+                                        .font(.caption)
+                                        .fontWeight(.semibold)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    if let detail = note.detail, !detail.isEmpty {
+                                        Text(detail)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                if let actionTitle = note.actionTitle {
+                                    Button(actionTitle) {
+                                        if let pid = note.pageID, document.file.index(of: pid) != nil {
+                                            document.currentPageID = pid
+                                            designState.syncBreadcrumb(for: pid, in: document.file)
+                                        }
+                                        if let tid = note.threadID {
+                                            designState.openThread(tid)
+                                        }
+                                        designState.dismissNotification()
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.mini)
+                                }
+                                Button {
+                                    designState.dismissNotification()
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: 360)
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(note.tint.opacity(0.28), lineWidth: 1)
+                            )
+                            .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                            .padding(.top, 12)
+                            .padding(.trailing, 14)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                        }
+                    }
+                    .animation(.snappy(duration: 0.22), value: designState.activeNotification?.id)
+                }
                 if document.model.timeline != nil {
                     Divider()
                     TimelinePanel(page: document.model, playhead: $playhead, playing: $playing, selectedKey: $selectedKey,
@@ -120,6 +250,30 @@ struct ContentView: View {
                         onZoomToFit: { zoomRequest = ZoomRequest(action: .zoomToFit) },
                         onSetZoom: { zoomRequest = ZoomRequest(action: .set($0)) })
             }
+            if canvasMode == .design && designState.showThreadsDrawer {
+                Divider()
+                DesignThreadsSidebar(
+                    document: document,
+                    design: designState,
+                    fileURL: fileURL,
+                    onSelectThread: { thread in
+                        if document.currentPageID != thread.pageID, document.file.index(of: thread.pageID) != nil {
+                            document.currentPageID = thread.pageID
+                            designState.syncBreadcrumb(for: thread.pageID, in: document.file)
+                        }
+                        if thread.status == .resolved && !designState.showResolved {
+                            designState.showResolved = true
+                        }
+                        designState.openThread(thread.id)
+                    },
+                    onSelectPage: { pid in
+                        guard document.file.index(of: pid) != nil else { return }
+                        document.currentPageID = pid
+                        designState.syncBreadcrumb(for: pid, in: document.file)
+                    }
+                )
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
         }
             .frame(minWidth: 400)
             .overlay {
@@ -137,13 +291,15 @@ struct ContentView: View {
                 }
             }
             .animation(.easeOut(duration: 0.14), value: showCommandPalette)
-            .onChange(of: document.currentPageID) { _, _ in
+            .onChange(of: document.currentPageID) { _, newPage in
                 // Keep only what is on the new page: a link picked on another page brings its sources back selected.
                 selection = selection.intersection(document.model.elements.map(\.id))
                 activeLayer = nil
                 playing = false
                 playhead = nil
                 selectedKey = nil
+                designState.syncBreadcrumb(for: newPage, in: document.file)
+                if designState.activeThread?.pageID != newPage { designState.dismissPopover() }
             }
             .onChange(of: document.editingSymbol) { old, _ in
                 // Into a symbol, or back out of one: nothing selected carries over, except the instance just left.
@@ -207,8 +363,26 @@ struct ContentView: View {
                 }
                 .help(showLibrary ? "Hide Library (⌥⌘L)" : "Show Library (⌥⌘L)")
             }
+            ToolbarItem(id: "mode", placement: .navigation) {
+                Picker("Mode", selection: Binding(get: { canvasMode }, set: { setCanvasMode($0) })) {
+                    Text("Edit").tag(CanvasMode.edit)
+                    Text("Design").tag(CanvasMode.design)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 118)
+                .help("Switch between Edit and Design mode (⇧⌘D)")
+            }
             ToolbarItem(id: "tools", placement: .principal) {
-                ToolBarStrip(selection: $tool)
+                if canvasMode == .edit {
+                    ToolBarStrip(selection: $tool)
+                } else {
+                    Text("Click to drill in or comment · Drag or L for lasso")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .padding(.horizontal, 12)
+                }
             }
             ToolbarItem(id: "commands", placement: .primaryAction) {
                 Button { showCommandPalette.toggle() } label: {
@@ -234,11 +408,16 @@ struct ContentView: View {
             }
         }
         .onChange(of: fileURL, initial: true) { _, url in
-            LiveRegistry.shared.register(document, fileURL: url, undoManager: undoManager)
+            designState.bind(fileURL: url)
+            LiveRegistry.shared.register(document, fileURL: url, undoManager: undoManager,
+                                         threadHandler: liveThreadHandler, onAgentEdit: liveAgentEditHandler)
         }
         // A new window counts as current until another becomes key, so "current" works before first focus.
         .onAppear {
-            LiveRegistry.shared.markFront(document, undoManager: undoManager)
+            designState.bind(fileURL: fileURL)
+            designState.syncBreadcrumb(for: document.currentPageID, in: document.file)
+            LiveRegistry.shared.markFront(document, undoManager: undoManager,
+                                          threadHandler: liveThreadHandler, onAgentEdit: liveAgentEditHandler)
             registerDebugHooks()
             UpdateChecker.shared.start()
             followPendingAnchor()
@@ -248,7 +427,11 @@ struct ContentView: View {
         // An extension tool that went away with its extension leaves the Select tool chosen.
         .onChange(of: host.revision) { _, _ in if !Tool.all.contains(tool) { tool = .select } }
         .onChange(of: activeState) { _, state in
-            if state == .key { LiveRegistry.shared.markFront(document, undoManager: undoManager); registerDebugHooks() }
+            if state == .key {
+                LiveRegistry.shared.markFront(document, undoManager: undoManager,
+                                              threadHandler: liveThreadHandler, onAgentEdit: liveAgentEditHandler)
+                registerDebugHooks()
+            }
         }
         .sheet(isPresented: $showScriptConsole) {
             ScriptConsole(source: $scriptSource, output: $scriptOutput, selectionCount: selection.count,
@@ -277,6 +460,75 @@ struct ContentView: View {
         .onChange(of: newStyle) { _, style in storedStyle = Pref.encode(style) }
         .onChange(of: prefRouting, initial: true) { _, v in newRouting = Routing(rawValue: v) ?? .straight }
         .onChange(of: newRouting) { _, r in prefRouting = r.rawValue }
+    }
+
+    func setCanvasMode(_ next: CanvasMode) {
+        guard next != canvasMode else { return }
+        if next == .design {
+            savedShowInspector = showInspector
+            savedShowLibrary = showLibrary
+            withAnimation(.snappy(duration: 0.18)) {
+                showInspector = false
+                showLibrary = false
+                canvasMode = .design
+            }
+            designState.syncBreadcrumb(for: document.currentPageID, in: document.file)
+        } else {
+            designState.dismissPopover()
+            designState.commentArmed = false
+            designState.lassoArmed = false
+            withAnimation(.snappy(duration: 0.18)) {
+                canvasMode = .edit
+                showInspector = savedShowInspector
+                showLibrary = savedShowLibrary
+            }
+        }
+    }
+
+    private var designPopoverAnchorPoint: CGPoint? {
+        if let anchor = designState.draftAnchor, designState.draftPageID == document.currentPageID {
+            return DesignThread(pageID: document.currentPageID, anchor: anchor, fallbackPoint: designState.draftFallbackPoint)
+                .pinPoint(in: document.page)
+        }
+        if let thread = designState.activeThread, thread.pageID == document.currentPageID {
+            return thread.pinPoint(in: document.page)
+        }
+        return nil
+    }
+
+    private var liveThreadHandler: (LiveThreadRequest) -> LiveResponse {
+        { req in
+            designState.handleLiveRequest(req, document: document, selection: selection, mode: canvasMode)
+        }
+    }
+
+    private var liveAgentEditHandler: (String, DottieFile, DottieFile) -> Void {
+        { action, old, new in
+            designState.recordAgentEdit(actionName: action, oldFile: old, newFile: new, currentPageID: document.currentPageID)
+        }
+    }
+
+    private func handleDesignMenuAction(_ action: DesignMenuAction) {
+        switch action {
+        case .openThread(let id):
+            designState.openThread(id)
+        case .toggleResolveThread(let id):
+            guard let t = designState.threads.first(where: { $0.id == id }) else { return }
+            designState.setStatus(t.status == .resolved ? .open : .resolved, for: id)
+        case .deleteThread(let id):
+            designState.deleteThread(id)
+        case .startComment(let anchor, let fallback, let presetIntent, let presetText):
+            designState.startDraft(anchor: anchor, fallbackPoint: fallback, on: document.currentPageID,
+                                   presetIntent: presetIntent, presetText: presetText)
+        case .submitPending:
+            designState.submitAll(fileURL: fileURL)
+        case .copyPrompt:
+            designState.copyPromptToPasteboard(fileURL: fileURL)
+        case .toggleThreadsDrawer:
+            withAnimation(.snappy(duration: 0.18)) { designState.showThreadsDrawer.toggle() }
+        case .switchToEditMode:
+            setCanvasMode(.edit)
+        }
     }
 }
 

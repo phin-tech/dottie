@@ -159,15 +159,71 @@ public enum Layout {
         }
 
         // Coordinates: along-rank axis is "breadth", across ranks is "depth".
-        let breadths = layers.map { l in l.map { breadth[$0] }.reduce(0, +) + Double(max(l.count - 1, 0)) * nodeGap }
-        let widest = breadths.max() ?? 0
+        // Per-pair gaps start at `nodeGap` and widen when adjacent single-hop branch labels would overlap.
+        var pairGaps = layers.map { l in [Double](repeating: nodeGap, count: max(l.count - 1, 0)) }
+        func computeCenters() -> (breadths: [Double], widest: Double, center: [Double]) {
+            let breadths = layers.enumerated().map { r, l in
+                l.map { breadth[$0] }.reduce(0, +) + pairGaps[r].reduce(0, +)
+            }
+            let widest = breadths.max() ?? 0
+            var c = [Double](repeating: 0, count: itemRank.count)
+            for (r, l) in layers.enumerated() {
+                var cursor = (widest - breadths[r]) / 2
+                for (k, u) in l.enumerated() {
+                    c[u] = cursor + breadth[u] / 2
+                    cursor += breadth[u] + (k < pairGaps[r].count ? pairGaps[r][k] : 0)
+                }
+            }
+            return (breadths, widest, c)
+        }
+
+        // Separate colliding labels on single-hop branches (e.g. long labels under a diamond).
+        for _ in 0..<3 {
+            let (_, _, c) = computeCenters()
+            var changed = false
+            for r in 1..<layers.count {
+                struct HopLabel { var lo: Int; var hi: Int; var lb: Double; var mid: Double }
+                var hops: [HopLabel] = []
+                for e in pairs {
+                    guard let l = e.label else { continue }
+                    let (lo, hi) = rank[e.a] < rank[e.b] ? (e.a, e.b) : (e.b, e.a)
+                    guard rank[lo] == r - 1, rank[hi] == r else { continue }
+                    let lb = tb ? l.width : l.height
+                    hops.append(HopLabel(lo: lo, hi: hi, lb: lb, mid: (c[lo] + c[hi]) / 2))
+                }
+                guard hops.count >= 2 else { continue }
+                hops.sort { $0.mid < $1.mid }
+                for k in 0..<(hops.count - 1) {
+                    let a = hops[k], b = hops[k + 1]
+                    let need = (a.lb + b.lb) / 2 + 2 * labelPad
+                    let overlap = need - (b.mid - a.mid)
+                    guard overlap > 0.5 else { continue }
+                    if a.hi != b.hi {
+                        let loIdx = min(order[a.hi], order[b.hi])
+                        if loIdx < pairGaps[r].count {
+                            pairGaps[r][loIdx] += overlap * 2
+                            changed = true
+                        }
+                    } else if a.lo != b.lo {
+                        let loIdx = min(order[a.lo], order[b.lo])
+                        if loIdx < pairGaps[r - 1].count {
+                            pairGaps[r - 1][loIdx] += overlap * 2
+                            changed = true
+                        }
+                    }
+                }
+            }
+            if !changed { break }
+        }
+
+        let (breadths, widest, _) = computeCenters()
         var center = [Double](repeating: 0, count: itemRank.count)  // breadth of each item's middle
         var bandStart = [Double](repeating: 0, count: layers.count)
         var depthCursor = 0.0
         for (r, l) in layers.enumerated() {
             bandStart[r] = depthCursor
             var cursor = (widest - breadths[r]) / 2
-            for u in l {
+            for (k, u) in l.enumerated() {
                 center[u] = cursor + breadth[u] / 2
                 if u < n {
                     let s = size(u)
@@ -176,7 +232,7 @@ public enum Layout {
                     f.origin = tb ? CGPoint(x: cursor, y: depth) : CGPoint(x: depth, y: cursor)
                     doc.elements[nodeIdx[u]].frame = f
                 }
-                cursor += breadth[u] + nodeGap
+                cursor += breadth[u] + (k < pairGaps[r].count ? pairGaps[r][k] : 0)
             }
             depthCursor += layerDepth[r] + (r < gaps.count ? gaps[r] : 0)
         }

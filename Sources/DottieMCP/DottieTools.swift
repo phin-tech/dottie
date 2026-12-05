@@ -763,14 +763,27 @@ actor DottieTools {
                 + "boxes open their details): clicking the shape shows that page in the app and in export_animation's "
                 + "pages: all / split web exports. Uses the page the shape already links to, else the page called "
                 + "page_name, else adds one after the shape's page with its theme. The link lands on a title naming the "
-                + "page (added at the top if there is none), and a \"← <page>\" shape there leads back. Returns the "
-                + "page and ids; draw the details on that page with the usual tools (page: its name), then check the "
-                + "path with simulate (click the shape, then {back: true}).",
+                + "page (added at the top if there is none), and a \"← <page>\" shape there leads back. Optionally pass "
+                + "nodes and edges (same format as build_diagram) to populate the sub-page in the same call and undo step.",
              inputSchema: schema([
                 "path": pathProp,
                 "id": prop("string", "The shape to drill in from"),
                 "page_name": prop("string", "The page to lead to; default the shape's text (its first line), else its anchor"),
                 "back": prop("boolean", "Add a shape on that page leading back (default true)"),
+                "nodes": .object(["type": "array", "description": "Optional nodes (same schema as build_diagram) to lay out below the title on the sub-page in one step",
+                                  "items": .object(["type": "object", "required": .array(["key"]), "properties": .object([
+                                      "key": prop("string", "Short identifier used in edges"),
+                                      "text": prop("string", "Label inside the shape"),
+                                      "kind": prop("string", "Shape kind (default rectangle)", enum: kindValues),
+                                      "fill": prop("string", "Fill color (hex or palette name)"),
+                                      "width": prop("number", "Optional width in points"),
+                                      "height": prop("number", "Optional height in points"),
+                                  ])])]),
+                "edges": .object(["type": "array", "description": "Optional edges between nodes (same schema as build_diagram)",
+                                  "items": .object(["type": "object", "required": .array(["from", "to"]), "properties": .object(buildEdgeProps)])]),
+                "direction": prop("string", "Layout direction for nodes/edges: TB (default) or LR", enum: ["TB", "LR"]),
+                "sketchy": prop("boolean", "Hand-drawn look for nodes/edges (default true)"),
+                "font": fontProp,
              ], required: ["path", "id"])),
         Tool(name: "rename_page",
              description: "Rename a page (tab).",
@@ -973,12 +986,73 @@ actor DottieTools {
                 "scale": prop("number", "Snapshot and recording pixel scale, 0.25 to 4 (default 1)"),
                 "record_path": prop("string", "Record the run from the start to the last step: a .mp4, .gif or animated .png"),
              ], required: ["path", "steps"])),
+        Tool(name: "list_comments",
+             description: "List Design mode comment threads pinned to elements or canvas regions on a drawing, along with "
+                + "the user's current page and selection when open in Dottie. Use this to see questions, drill-down requests, "
+                + "and change requests left on the diagram.",
+             inputSchema: schema([
+                "path": pathProp,
+                "status": prop("string", "Filter by status: open (default; includes open, working and answered), resolved, or all",
+                               enum: ["open", "resolved", "all"]),
+                "page": pageProp,
+             ], required: ["path"])),
+        Tool(name: "reply_comment",
+             description: "Post a Markdown reply or follow-up question from the agent to a Design mode comment thread, updating its status live in Dottie. "
+                + "Optionally attach linked_page (page name or id) for a jump pill, or options (choices) for a structured question.",
+             inputSchema: schema([
+                "path": pathProp,
+                "comment_id": prop("string", "UUID of the comment thread (from list_comments or wait_for_comments)"),
+                "body": prop("string", "Markdown reply or question shown inside the thread popover on the canvas"),
+                "status": prop("string", "New thread status (default answered)", enum: ["answered", "working", "resolved", "open"]),
+                "linked_page": prop("string", "Optional page name or UUID to link as a clickable jump button in the reply"),
+                "options": .object(["type": "array", "items": .object(["type": "string"]),
+                                    "description": .string("Optional structured answer choices rendered as clickable buttons in the thread")]),
+                "multi_select": prop("boolean", "Allow picking multiple options before submitting (default false)"),
+             ], required: ["path", "comment_id", "body"])),
+        Tool(name: "resolve_comment",
+             description: "Mark a Design mode comment thread resolved (or reopen it with resolved: false).",
+             inputSchema: schema([
+                "path": pathProp,
+                "comment_id": prop("string", "UUID of the comment thread"),
+                "resolved": prop("boolean", "True to resolve (default), false to reopen"),
+             ], required: ["path", "comment_id"])),
+        Tool(name: "add_comment",
+             description: "Pin an agent question, assumption, or design note directly onto a shape, canvas region, or point "
+                + "in Design mode so it stays attached to the diagram instead of buried in chat.",
+             inputSchema: schema([
+                "path": pathProp,
+                "page": pageProp,
+                "body": prop("string", "Markdown comment text"),
+                "element_id": prop("string", "Element UUID to pin the comment to (preferred when referring to a specific shape)"),
+                "region": .object(["type": "object", "description": "Canvas rectangle {x, y, width, height} to pin the comment to",
+                                   "required": .array(["x", "y", "width", "height"]),
+                                   "properties": .object(["x": .object(["type": "number"]), "y": .object(["type": "number"]),
+                                                          "width": .object(["type": "number"]), "height": .object(["type": "number"])])]),
+                "x": prop("number", "Canvas X coordinate (used with y when neither element_id nor region is given)"),
+                "y": prop("number", "Canvas Y coordinate (used with x when neither element_id nor region is given)"),
+                "intent": prop("string", "Optional tag", enum: ["explain", "drillDown", "change", "question"]),
+                "status": prop("string", "Initial status (default answered for notes/assumptions; use open for questions awaiting user reply)",
+                               enum: ["answered", "open", "working", "resolved"]),
+                "linked_page": prop("string", "Optional page name or UUID to attach as a clickable jump pill"),
+                "options": .object(["type": "array", "items": .object(["type": "string"]),
+                                    "description": .string("Optional structured answer choices (e.g. [\"SQS + ECS\", \"Lambda\"]) rendered as clickable buttons; omit for an open-ended question")]),
+                "multi_select": prop("boolean", "Allow picking multiple options before submitting (default false)"),
+             ], required: ["path", "body"])),
+        Tool(name: "wait_for_comments",
+             description: "Wait for the user to submit one or more Design mode comments in Dottie (shows an 'Agent listening' "
+                + "indicator in Dottie's Design bar). Non-blocking on other Dottie tools, survives app restarts, and by "
+                + "default returns any submitted comment still open so nothing sent while you were busy is missed.",
+             inputSchema: schema([
+                "path": pathProp,
+                "timeout": prop("number", "Seconds to wait before returning, 5 to 110 (default 90)"),
+                "since": prop("string", "Optional ISO-8601 timestamp; when given, only return submissions strictly after this time"),
+             ], required: ["path"])),
     ]
 
-    func call(name: String, arguments: [String: Value]) -> CallTool.Result {
+    func call(name: String, arguments: [String: Value]) async -> CallTool.Result {
         let result: CallTool.Result
         do {
-            result = try run(name, Args(raw: arguments))
+            result = try await run(name, Args(raw: arguments))
         } catch let e as ToolFailure {
             result = .init(content: [.plain(e.message)], isError: true)
         } catch {
@@ -1221,7 +1295,7 @@ actor DottieTools {
 
     // MARK: Dispatch
 
-    private func run(_ name: String, _ a: Args) throws -> CallTool.Result {
+    private func run(_ name: String, _ a: Args) async throws -> CallTool.Result {
         currentTool = name
         switch name {
         case "create_diagram":
@@ -1789,7 +1863,7 @@ actor DottieTools {
             // The window registers with the live server shortly after it appears.
             for _ in 0..<40 {
                 if LiveClient.get(path: url.path) != nil { return text("Opened \(url.path) in Dottie; edits are live.") }
-                Thread.sleep(forTimeInterval: 0.125)
+                try await Task.sleep(for: .milliseconds(125))
             }
             return text("Asked Dottie to open \(url.path), but it has not reported in yet. Edits will go to the file until it does.")
 
@@ -1846,12 +1920,59 @@ actor DottieTools {
             let made: DottieFile.DrillIn
             do { made = try file.drillIn(from: id, pageName: a.string("page_name"), back: a.bool("back") ?? true) }
             catch { throw ToolFailure(message: "\(error)") }
-            try save(file, to: url)
             let i = file.index(of: made.page)!
+            var builtIDs: [String: UUID] = [:]
+            if let nodeArgs = a.array("nodes"), !nodeArgs.isEmpty {
+                let nodes = try nodeArgs.map { n in
+                    DiagramOps.NodeSpec(key: try n.require("key"), text: n.string("text") ?? "", kind: try n.kind("kind"),
+                                        fill: try n.color("fill"), width: n.double("width"), height: n.double("height"))
+                }
+                let edges = try (a.array("edges") ?? []).map { e in
+                    DiagramOps.EdgeSpec(from: try e.require("from"), to: try e.require("to"),
+                                        routing: try e.routing("routing"), arrow: e.bool("arrow") ?? true, label: e.string("label"),
+                                        look: try e.look(), stroke: try e.color("stroke"), when: e.string("when"))
+                }
+                let direction = LayoutDirection(rawValue: a.string("direction") ?? "TB") ?? .topToBottom
+                let existingIDs = Set(file.pages[i].elements.map(\.id))
+                let titleBottom = file.pages[i].elements.first { $0.id == made.title }?.frame.maxY ?? 140
+                let titleLeft = file.pages[i].elements.first { $0.id == made.title }?.frame.minX ?? 40
+                do {
+                    builtIDs = try DiagramOps.build(&file.pages[i], nodes: nodes, edges: edges, direction: direction,
+                                                    roughness: a.roughness ?? 1, font: a.string("font"), clusters: [])
+                    for n in nodeArgs {
+                        if let nid = builtIDs[n.string("key") ?? ""] {
+                            try DiagramOps.nameColors(&file.pages[i], id: nid, fill: n.string("fill"), stroke: nil, textColor: nil)
+                        }
+                    }
+                } catch let e as OpsError { throw ToolFailure(message: e.description) }
+                // Shift the newly built sub-diagram neatly below the title so it never overlaps the header/back button.
+                let newShapes = file.pages[i].elements.filter { !existingIDs.contains($0.id) && $0.kind != .connector }
+                if let minY = newShapes.map(\.frame.minY).min(), let minX = newShapes.map(\.frame.minX).min() {
+                    let dx = titleLeft - minX
+                    let dy = (titleBottom + 44) - minY
+                    for k in file.pages[i].elements.indices where !existingIDs.contains(file.pages[i].elements[k].id) {
+                        if file.pages[i].elements[k].kind == .connector {
+                            if let wps = file.pages[i].elements[k].connector?.waypoints {
+                                file.pages[i].elements[k].connector?.waypoints = wps.map {
+                                    Waypoint(x: $0.x + dx, y: $0.y + dy)
+                                }
+                            }
+                        } else {
+                            file.pages[i].elements[k].frame.origin.x += dx
+                            file.pages[i].elements[k].frame.origin.y += dy
+                        }
+                    }
+                }
+            }
+            try save(file, to: url)
             var lines = ["\(made.newPage ? "Added" : "Using") page \"\(file.pages[i].name)\" (\(i + 1) of \(file.pages.count)): "
                          + "\(id.uuidString) now leads to its title \(made.title.uuidString)"]
             if let back = made.back { lines.append("Back: \(back.uuidString) leads back to \(id.uuidString)") }
-            lines.append("Draw the details on page \"\(file.pages[i].name)\"; export with export_animation pages: all or split.")
+            if !builtIDs.isEmpty {
+                lines.append("Built \(builtIDs.count) nodes on page \"\(file.pages[i].name)\":\n" + (try json(builtIDs.mapValues(\.uuidString))))
+            } else {
+                lines.append("Draw the details on page \"\(file.pages[i].name)\"; export with export_animation pages: all or split.")
+            }
             var content: [Tool.Content] = [.plain(lines.joined(separator: "\n"))]
             if let png = Exporter.png(file.pages[i].still, scale: 1) { content.insert(.png(png), at: 0) }
             return .init(content: content)
@@ -2070,6 +2191,17 @@ actor DottieTools {
             try save(file, to: url)
             let shown = file.pages[p].posed(at: 0).elements.first { $0.id == e.id }?.text?.replacingOccurrences(of: "\n", with: ": ") ?? ""
             return text("Added gauge \(e.id.uuidString) (\(shown) at the starting values)" + on(file, p))
+
+        case "list_comments":
+            return try listComments(a)
+        case "add_comment":
+            return try addComment(a)
+        case "reply_comment":
+            return try replyComment(a)
+        case "resolve_comment":
+            return try resolveComment(a)
+        case "wait_for_comments":
+            return try await waitForComments(a)
 
         default:
             throw ToolFailure(message: "Unknown tool '\(name)'")
@@ -2316,5 +2448,312 @@ extension DottieTools {
         if let cam = tl.camera, !cam.isEmpty { lines.append("camera keys at " + cam.map { secs($0.t) }.joined(separator: ", ")) }
         if let m = tl.markers, !m.isEmpty { lines.append("scenes: " + m.map { "\(secs($0.t)) \"\($0.name)\"" + ($0.loop == true ? " (loops)" : "") }.joined(separator: ", ")) }
         return lines.joined(separator: "\n")
+    }
+
+    // MARK: - Design Mode Comments
+
+    private func livePathKey(_ url: URL) -> String {
+        url == Self.currentURL ? "current" : url.path
+    }
+
+    private func fetchThreads(url: URL, waiting: Bool = false) throws -> (file: DottieFile, threads: [DesignThread], ctx: LiveThreadContext?) {
+        let key = livePathKey(url)
+        let file = try load(url)
+        if let resp = LiveClient.threads(LiveThreadRequest(action: .list, waiting: waiting ? true : nil), path: key),
+           resp.open, let ctx = resp.threadContext {
+            return (file, ctx.threads, ctx)
+        }
+        if url == Self.currentURL {
+            throw ToolFailure(message: "No open Dottie document found for \"current\". Open a drawing in Dottie first.")
+        }
+        let logURL = DesignThreadLog.storageURL(forFilePath: url.path)
+        return (file, DesignThreadLog.load(from: logURL), nil)
+    }
+
+    private func formatThreads(_ threads: [DesignThread], in file: DottieFile, ctx: LiveThreadContext?, resolvedPath: String? = nil) -> String {
+        var lines: [String] = []
+        if let path = resolvedPath ?? ctx?.filePath {
+            lines.append("File: \(path)")
+        }
+        if let ctx {
+            var header = "Active page: \"\(ctx.currentPageName)\" (\(ctx.currentPageID.uuidString)), mode: \(ctx.mode)"
+            if !ctx.selectedElementIDs.isEmpty {
+                header += ", selected: \(ctx.selectedElementIDs.map(\.uuidString).joined(separator: ", "))"
+            }
+            lines.append(header)
+        }
+        if threads.isEmpty {
+            lines.append("No matching comments.")
+            return lines.joined(separator: "\n")
+        }
+        let iso = ISO8601DateFormatter()
+        for (idx, t) in threads.enumerated() {
+            let pageName = file.page(t.pageID)?.name ?? "Unknown Page"
+            let intentStr = t.intent.map { " [\($0.title)]" } ?? ""
+            let subStr = t.submittedAt.map { " submitted \(iso.string(from: $0))" } ?? " (draft)"
+            lines.append("")
+            lines.append("\(idx + 1). Comment \(t.id.uuidString) — \(t.status.rawValue)\(intentStr)\(subStr)")
+            lines.append("   Page: \"\(pageName)\" (\(t.pageID.uuidString))")
+            let target = t.resolvedTarget(in: file)
+            switch target.kind {
+            case "element":
+                if let el = target.elements.first {
+                    let label = el.text?.replacingOccurrences(of: "\n", with: " ") ?? "(unlabelled)"
+                    let linkInfo = el.link.map { " -> links to \($0.uuidString)" } ?? ""
+                    lines.append("   Target element: \(el.kind.rawValue) \"\(label)\" (\(el.id.uuidString))\(linkInfo)")
+                } else {
+                    lines.append("   Target element: (deleted)")
+                }
+            case "region", "lasso":
+                if let r = target.region {
+                    let kindLabel = target.kind == "lasso" ? "Target lasso" : "Target region"
+                    lines.append("   \(kindLabel): x \(Int(r.minX)), y \(Int(r.minY)), \(Int(r.width))x\(Int(r.height)) (\(target.elements.count) element\(target.elements.count == 1 ? "" : "s"))")
+                }
+                for el in target.elements {
+                    let label = el.text?.replacingOccurrences(of: "\n", with: " ") ?? "(unlabelled)"
+                    lines.append("     - \(el.kind.rawValue) \"\(label)\" (\(el.id.uuidString))")
+                }
+            default:
+                if let p = target.point {
+                    lines.append("   Target point: (\(Int(p.x)), \(Int(p.y)))")
+                }
+            }
+            for msg in t.messages {
+                let who = msg.author == .user ? "User" : "Agent"
+                let linked = msg.linkedPageID.flatMap { file.page($0)?.name }.map { " [linked page: \"\($0)\"]" } ?? ""
+                lines.append("   \(who): \(msg.body)\(linked)")
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func listComments(_ a: Args) throws -> CallTool.Result {
+        let url = try fileURL(a)
+        let (file, all, ctx) = try fetchThreads(url: url)
+        let statusFilter = a.string("status") ?? "open"
+        var filtered = all.filter { t in
+            switch statusFilter {
+            case "resolved": t.status == .resolved
+            case "all": true
+            default: t.status != .resolved
+            }
+        }
+        if a.string("page") != nil {
+            let p = try pageIndex(file, a)
+            let pid = file.pages[p].id
+            filtered = filtered.filter { $0.pageID == pid }
+        }
+        return text(formatThreads(filtered, in: file, ctx: ctx, resolvedPath: url == Self.currentURL ? ctx?.filePath : url.path))
+    }
+
+    private func addComment(_ a: Args) throws -> CallTool.Result {
+        let url = try fileURL(a)
+        let body = try a.require("body")
+        let file = try load(url)
+        let status: DesignThread.Status
+        if let raw = a.string("status") {
+            guard let s = DesignThread.Status(rawValue: raw) else {
+                throw ToolFailure(message: "'status' must be answered, open, working or resolved")
+            }
+            status = s
+        } else {
+            status = .answered
+        }
+        let intent: DesignThread.Intent?
+        if let raw = a.string("intent") {
+            guard let v = DesignThread.Intent(rawValue: raw) else {
+                throw ToolFailure(message: "'intent' must be explain, drillDown, change or question")
+            }
+            intent = v
+        } else {
+            intent = nil
+        }
+        var linkedPageID: UUID?
+        if let lp = a.string("linked_page"), !lp.isEmpty {
+            if let uuid = UUID(uuidString: lp), file.page(uuid) != nil {
+                linkedPageID = uuid
+            } else if let idx = file.pageIndex(matching: lp) {
+                linkedPageID = file.pages[idx].id
+            } else {
+                throw ToolFailure(message: "No page matching '\(lp)'")
+            }
+        }
+        let pageID: UUID
+        let anchor: DesignThread.Anchor
+        let fallbackPoint: CGPoint
+        if a.string("element_id") != nil {
+            let eid = try a.uuid("element_id")
+            guard let pIdx = file.pageIndex(containing: eid),
+                  let el = file.pages[pIdx].elements.first(where: { $0.id == eid }) else {
+                throw ToolFailure(message: "No element \(eid.uuidString) on any page")
+            }
+            pageID = file.pages[pIdx].id
+            anchor = .element(eid)
+            let r = el.kind == .connector ? Connector.bounds(of: el, in: file.pages[pIdx], index: file.pages[pIdx].elementIndex) : el.rotatedBounds
+            fallbackPoint = CGPoint(x: r.maxX, y: r.minY)
+        } else if let reg = a.raw["region"]?.objectValue {
+            let ra = Args(raw: reg)
+            guard let x = ra.double("x"), let y = ra.double("y"), let w = ra.double("width"), let h = ra.double("height") else {
+                throw ToolFailure(message: "'region' requires numeric x, y, width and height")
+            }
+            let pIdx = try pageIndex(file, a)
+            pageID = file.pages[pIdx].id
+            let rect = CGRect(x: x, y: y, width: w, height: h)
+            anchor = .region(rect)
+            fallbackPoint = CGPoint(x: rect.maxX, y: rect.minY)
+        } else if let x = a.double("x"), let y = a.double("y") {
+            let pIdx = try pageIndex(file, a)
+            pageID = file.pages[pIdx].id
+            let pt = CGPoint(x: x, y: y)
+            anchor = .point(pt)
+            fallbackPoint = pt
+        } else {
+            throw ToolFailure(message: "Provide element_id, region {x, y, width, height}, or x and y")
+        }
+
+        let options = a.raw["options"]?.arrayValue?.compactMap(\.stringValue).filter { !$0.isEmpty }
+        let multiSelect = a.bool("multi_select")
+        let threadID = UUID()
+        let key = livePathKey(url)
+        let req = LiveThreadRequest(action: .add, threadID: threadID, pageID: pageID, anchor: anchor,
+                                    fallbackPoint: fallbackPoint, intent: intent, body: body,
+                                    status: status, linkedPageID: linkedPageID,
+                                    options: options?.isEmpty == false ? options : nil,
+                                    multiSelect: multiSelect)
+        if let resp = LiveClient.threads(req, path: key), resp.open {
+            if let err = resp.error { throw ToolFailure(message: err) }
+            return text("Added comment \(threadID.uuidString) (status: \(status.rawValue)).")
+        }
+        if url == Self.currentURL {
+            throw ToolFailure(message: "No open Dottie document found for \"current\".")
+        }
+        let logURL = DesignThreadLog.storageURL(forFilePath: url.path)
+        let now = Date()
+        let thread = DesignThread(
+            id: threadID, pageID: pageID, anchor: anchor, fallbackPoint: fallbackPoint,
+            intent: intent, status: status,
+            messages: [.init(author: .agent, body: body, createdAt: now, linkedPageID: linkedPageID,
+                             options: options?.isEmpty == false ? options : nil, multiSelect: multiSelect)],
+            createdAt: now, updatedAt: now
+        )
+        try DesignThreadLog.append(.create(thread), to: logURL)
+        return text("Added comment \(threadID.uuidString) (status: \(status.rawValue)).")
+    }
+
+    private func replyComment(_ a: Args) throws -> CallTool.Result {
+        let url = try fileURL(a)
+        let threadID = try a.uuid("comment_id")
+        let body = try a.require("body")
+        let status: DesignThread.Status
+        if let raw = a.string("status") {
+            guard let s = DesignThread.Status(rawValue: raw) else {
+                throw ToolFailure(message: "'status' must be answered, working, resolved or open")
+            }
+            status = s
+        } else {
+            status = .answered
+        }
+        let file = try load(url)
+        var linkedPageID: UUID?
+        if let lp = a.string("linked_page"), !lp.isEmpty {
+            if let uuid = UUID(uuidString: lp), file.page(uuid) != nil {
+                linkedPageID = uuid
+            } else if let idx = file.pageIndex(matching: lp) {
+                linkedPageID = file.pages[idx].id
+            } else {
+                throw ToolFailure(message: "No page matching '\(lp)'")
+            }
+        }
+        let options = a.raw["options"]?.arrayValue?.compactMap(\.stringValue).filter { !$0.isEmpty }
+        let multiSelect = a.bool("multi_select")
+        let key = livePathKey(url)
+        let req = LiveThreadRequest(action: .reply, threadID: threadID, body: body, status: status,
+                                    linkedPageID: linkedPageID,
+                                    options: options?.isEmpty == false ? options : nil,
+                                    multiSelect: multiSelect)
+        if let resp = LiveClient.threads(req, path: key), resp.open {
+            if let err = resp.error { throw ToolFailure(message: err) }
+            return text("Replied to comment \(threadID.uuidString) (status: \(status.rawValue)).")
+        }
+        if url == Self.currentURL {
+            throw ToolFailure(message: "No open Dottie document found for \"current\".")
+        }
+        let logURL = DesignThreadLog.storageURL(forFilePath: url.path)
+        let existing = DesignThreadLog.load(from: logURL)
+        guard existing.contains(where: { $0.id == threadID }) else {
+            throw ToolFailure(message: "No comment \(threadID.uuidString)")
+        }
+        let now = Date()
+        try DesignThreadLog.append(.appendMessage(threadID: threadID, message: .init(author: .agent, body: body, createdAt: now, linkedPageID: linkedPageID, options: options?.isEmpty == false ? options : nil, multiSelect: multiSelect)), to: logURL)
+        try DesignThreadLog.append(.setStatus(threadID: threadID, status: status, at: now), to: logURL)
+        return text("Replied to comment \(threadID.uuidString) (status: \(status.rawValue)).")
+    }
+
+    private func resolveComment(_ a: Args) throws -> CallTool.Result {
+        let url = try fileURL(a)
+        let threadID = try a.uuid("comment_id")
+        let resolved = a.bool("resolved") ?? true
+        let status: DesignThread.Status = resolved ? .resolved : .open
+        let key = livePathKey(url)
+        if let resp = LiveClient.threads(LiveThreadRequest(action: .setStatus, threadID: threadID, status: status), path: key), resp.open {
+            if let err = resp.error { throw ToolFailure(message: err) }
+            return text("\(resolved ? "Resolved" : "Reopened") comment \(threadID.uuidString).")
+        }
+        if url == Self.currentURL {
+            throw ToolFailure(message: "No open Dottie document found for \"current\".")
+        }
+        let logURL = DesignThreadLog.storageURL(forFilePath: url.path)
+        let existing = DesignThreadLog.load(from: logURL)
+        guard existing.contains(where: { $0.id == threadID }) else {
+            throw ToolFailure(message: "No comment \(threadID.uuidString)")
+        }
+        try DesignThreadLog.append(.setStatus(threadID: threadID, status: status, at: Date()), to: logURL)
+        return text("\(resolved ? "Resolved" : "Reopened") comment \(threadID.uuidString).")
+    }
+
+    private func waitForComments(_ a: Args) async throws -> CallTool.Result {
+        let initialURL = try fileURL(a)
+        let timeout = min(max(a.double("timeout") ?? 90, 5), 110)
+        let iso = ISO8601DateFormatter()
+        let since: Date?
+        if let raw = a.string("since"), !raw.isEmpty {
+            guard let parsed = iso.date(from: raw) else {
+                throw ToolFailure(message: "'since' must be an ISO-8601 timestamp")
+            }
+            since = parsed
+        } else {
+            since = nil
+        }
+
+        // Pin "current" to the open document's file path once discovered, so switching windows
+        // mid-wait doesn't silently watch a different drawing.
+        var pinnedURL = initialURL
+        var pinnedPath: String? = initialURL == Self.currentURL ? nil : initialURL.path
+        let deadline = Date().addingTimeInterval(timeout)
+
+        while Date() < deadline {
+            try Task.checkCancellation()
+            let pollKey = livePathKey(pinnedURL)
+            if let resp = LiveClient.threads(LiveThreadRequest(action: .list, waiting: true), path: pollKey, timeout: 1.5),
+               resp.open, let ctx = resp.threadContext {
+                if pinnedPath == nil, let resolved = ctx.filePath, !resolved.isEmpty {
+                    pinnedPath = resolved
+                    pinnedURL = URL(fileURLWithPath: resolved)
+                }
+                let ready = ctx.threads.filter { t in
+                    guard t.status == .open, let sub = t.submittedAt else { return false }
+                    if let since { return sub > since }
+                    return true
+                }
+                if !ready.isEmpty {
+                    let file = (try? load(pinnedURL)) ?? DottieFile()
+                    return text(formatThreads(ready, in: file, ctx: ctx, resolvedPath: pinnedPath))
+                }
+            }
+            // Dottie may be closed or restarting — yield the actor and keep polling until timeout.
+            try await Task.sleep(for: .milliseconds(400))
+        }
+        let targetDesc = pinnedPath ?? "current"
+        return text("Timed out after \(Int(timeout))s waiting for Design mode comments on \(targetDesc).")
     }
 }

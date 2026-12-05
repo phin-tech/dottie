@@ -139,7 +139,21 @@ public struct DottieFile: Codable, Equatable, Sendable {
     public mutating func renamePage(_ id: UUID, to name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         guard let i = index(of: id), !trimmed.isEmpty, trimmed != pages[i].name else { return }
-        pages[i].name = uniqueName(trimmed, except: id)
+        let oldName = pages[i].name
+        let newName = uniqueName(trimmed, except: id)
+        pages[i].name = newName
+        let oldLabel = "← \(oldName)"
+        let newLabel = "← \(newName)"
+        let renamedIDs = Set(pages[i].elements.map(\.id))
+        for p in pages.indices where p != i {
+            for k in pages[p].elements.indices {
+                if pages[p].elements[k].text == oldLabel,
+                   let target = pages[p].elements[k].link,
+                   renamedIDs.contains(target) {
+                    pages[p].elements[k].text = newLabel
+                }
+            }
+        }
     }
 
     /// Copies a page next to itself with fresh element and group ids, so ids stay unique across the file.

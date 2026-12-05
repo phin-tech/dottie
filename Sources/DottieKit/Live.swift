@@ -3,13 +3,70 @@ import Foundation
 import Darwin
 #endif
 
+/// Thread operations exchanged over `live.sock` for Design mode.
+public struct LiveThreadRequest: Codable, Sendable {
+    public enum Action: String, Codable, Sendable { case list, add, reply, setStatus, delete }
+    public var action: Action
+    public var threadID: UUID?
+    public var pageID: UUID?
+    public var anchor: DesignThread.Anchor?
+    public var fallbackPoint: CGPoint?
+    public var intent: DesignThread.Intent?
+    public var body: String?
+    public var status: DesignThread.Status?
+    public var linkedPageID: UUID?
+    public var options: [String]?
+    public var multiSelect: Bool?
+    /// True while `wait_for_comments` is actively polling, so the app can show an "Agent listening" indicator.
+    public var waiting: Bool?
+
+    public init(action: Action, threadID: UUID? = nil, pageID: UUID? = nil, anchor: DesignThread.Anchor? = nil,
+                fallbackPoint: CGPoint? = nil, intent: DesignThread.Intent? = nil, body: String? = nil,
+                status: DesignThread.Status? = nil, linkedPageID: UUID? = nil, options: [String]? = nil,
+                multiSelect: Bool? = nil, waiting: Bool? = nil) {
+        self.action = action
+        self.threadID = threadID
+        self.pageID = pageID
+        self.anchor = anchor
+        self.fallbackPoint = fallbackPoint
+        self.intent = intent
+        self.body = body
+        self.status = status
+        self.linkedPageID = linkedPageID
+        self.options = options
+        self.multiSelect = multiSelect
+        self.waiting = waiting
+    }
+}
+
+/// Snapshot of Design mode threads and active viewport context returned by `LiveServer`.
+public struct LiveThreadContext: Codable, Sendable {
+    public var threads: [DesignThread]
+    public var currentPageID: UUID
+    public var currentPageName: String
+    public var selectedElementIDs: [UUID]
+    public var mode: String
+    /// Canonical file path of the open document, if saved on disk.
+    public var filePath: String?
+
+    public init(threads: [DesignThread], currentPageID: UUID, currentPageName: String,
+                selectedElementIDs: [UUID], mode: String, filePath: String? = nil) {
+        self.threads = threads
+        self.currentPageID = currentPageID
+        self.currentPageName = currentPageName
+        self.selectedElementIDs = selectedElementIDs
+        self.mode = mode
+        self.filePath = filePath
+    }
+}
+
 /// Live mode: the Dottie app listens on a Unix socket so `dottie-mcp` can read and edit documents
 /// that are open in the app (undoable, no file-change conflicts). Newline-delimited JSON, one
 /// request and one response per connection.
 public struct LiveRequest: Codable, Sendable {
     /// `debug` drives a Debug build of the app for visual checks (see `scripts/dottie-debug.py`); release
     /// builds refuse it.
-    public enum Op: String, Codable, Sendable { case ping, get, put, debug }
+    public enum Op: String, Codable, Sendable { case ping, get, put, debug, threads }
     public var op: Op
     public var path: String?
     /// The whole file, every page, for `put`.
@@ -19,10 +76,12 @@ public struct LiveRequest: Codable, Sendable {
     public var args: [String]?
     /// For `debug`: seconds to wait before handling it, so animations and layout settle.
     public var wait: Double?
+    /// For `threads`: Design mode thread query or mutation.
+    public var threadRequest: LiveThreadRequest?
     public init(op: Op, path: String? = nil, file: DottieFile? = nil, actionName: String? = nil,
-                args: [String]? = nil, wait: Double? = nil) {
+                args: [String]? = nil, wait: Double? = nil, threadRequest: LiveThreadRequest? = nil) {
         self.op = op; self.path = path; self.file = file; self.actionName = actionName
-        self.args = args; self.wait = wait
+        self.args = args; self.wait = wait; self.threadRequest = threadRequest
     }
 }
 
@@ -33,8 +92,12 @@ public struct LiveResponse: Codable, Sendable {
     public var error: String?
     /// For `debug`: what the command found or did, as readable text.
     public var text: String?
-    public init(open: Bool, file: DottieFile? = nil, error: String? = nil, text: String? = nil) {
+    /// For `threads`: the document's live Design mode threads and active selection context.
+    public var threadContext: LiveThreadContext?
+    public init(open: Bool, file: DottieFile? = nil, error: String? = nil, text: String? = nil,
+                threadContext: LiveThreadContext? = nil) {
         self.open = open; self.file = file; self.error = error; self.text = text
+        self.threadContext = threadContext
     }
 }
 
@@ -145,5 +208,10 @@ public enum LiveClient {
     /// True when the open document accepted the edit; otherwise the caller writes the file.
     public static func put(_ file: DottieFile, path: String, actionName: String) -> Bool {
         send(LiveRequest(op: .put, path: LiveSocket.key(forPath: path), file: file, actionName: actionName))?.open == true
+    }
+
+    /// Sends a Design mode thread query or mutation to the open document.
+    public static func threads(_ req: LiveThreadRequest, path: String, timeout: TimeInterval = 5) -> LiveResponse? {
+        send(LiveRequest(op: .threads, path: LiveSocket.key(forPath: path), threadRequest: req), timeout: timeout)
     }
 }

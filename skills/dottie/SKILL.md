@@ -69,6 +69,7 @@ More of the MCP tools, by purpose:
 | Interactive pages: traffic and states | `add_flow`, `define_state`, `add_override`, `set_variable`, `add_gauge`; worked examples in `script_api` `example` |
 | Controls for an interactive page | `add_button`, `add_choice`, `add_reset`, `add_legend` |
 | Exports, and checking an interactive page | `export_svg`, `export_mermaid`, `export_animation`, `simulate` |
+| Design mode comments (interactive Q&A and review) | `list_comments`, `reply_comment`, `resolve_comment`, `wait_for_comments` — see `skills/dottie-design/SKILL.md` for the full interactive system-design loop |
 
 ## Animating
 

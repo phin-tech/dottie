@@ -224,6 +224,7 @@ targets:
       - CanvasTests
       - App/CanvasView.swift
       - App/CanvasTools.swift
+      - App/DesignMode.swift
       - App/Preferences.swift
       - App/MCPSettings.swift
       - App/CommandLineSettings.swift
