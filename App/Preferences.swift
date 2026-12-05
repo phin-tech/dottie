@@ -18,6 +18,7 @@ enum Pref {
     static let settingsTab = "settingsTab"
     static let appearance = "appearance"
     static let showRulers = "showRulers"
+    static let showGrid = "showGrid"
     /// The script console's text, kept across launches.
     static let scriptSource = "scriptSource"
 
@@ -128,7 +129,7 @@ private struct GeneralSettings: View {
                     .foregroundStyle(.secondary)
             }
             Section("Keyboard") {
-                Toggle("Single-key tool shortcuts (V, R, O, D, T, C, P)", isOn: $singleKeyShortcuts)
+                Toggle("Single-key tool shortcuts (V, R, O, D, T, N, C, P, H, E, X)", isOn: $singleKeyShortcuts)
             }
             Section {
                 Toggle("Check for updates automatically", isOn: Binding(

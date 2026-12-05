@@ -1,14 +1,19 @@
 import SwiftUI
 import DottieKit
 
-/// A strip over the canvas with what the selection uses most, like Affinity's context toolbar: a shape's look,
-/// colors, line and opacity; a connector's routing and ends; a symbol copy's playback. With nothing selected it
-/// sets the style for new shapes. The inspector's tabs hold the rest.
+/// A smart contextual strip over the canvas. When the Style inspector is hidden (or another tab is active), it
+/// offers quick styling with palette-aware color popovers; when the Style inspector is visible, it avoids duplicating
+/// those controls and instead surfaces high-frequency contextual actions (Align, Distribute, Group, Container,
+/// Z-order, Symbol playback).
 struct ContextBar: View {
     @ObservedObject var document: DrawingDocument
     var style: SelectionStyle
     var tool: Tool
     var undoManager: UndoManager?
+    var styleInspectorVisible: Bool = false
+    var actions: EditorActions? = nil
+    var onResetStyle: (() -> Void)? = nil
+    var onOpenPalette: (() -> Void)? = nil
 
     private var selected: [Element] { style.selected }
     private var copy: Element? { selected.count == 1 && selected[0].kind == .symbol ? selected[0] : nil }
@@ -19,24 +24,131 @@ struct ContextBar: View {
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Label(title, systemImage: icon)
+                    .font(.callout)
                     .fontWeight(.semibold)
                     .lineLimit(1)
                     .frame(maxWidth: 160, alignment: .leading)
                     .fixedSize(horizontal: true, vertical: false)
-                bar
+
+                if selected.count >= 2, let actions {
+                    multiSelectActions(actions)
+                }
+
+                if !styleInspectorVisible {
+                    quickStyleBar
+                } else {
+                    contextualActionsBar
+                }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 5)
         }
         // A sideways scroll view has no height of its own; without one the bar collapses to nothing.
-        .frame(height: 32)
+        .frame(height: 34)
         .controlSize(.small)
         .background(.bar)
     }
 
-    @ViewBuilder private var bar: some View {
+    // MARK: - Multi-selection Align, Distribute & Grouping
+
+    @ViewBuilder
+    private func multiSelectActions(_ actions: EditorActions) -> some View {
+        BarDivider()
+        HStack(spacing: 2) {
+            IconButton("align.horizontal.left", help: "Align Left") { actions.align(.left) }
+            IconButton("align.horizontal.center", help: "Center Horizontally") { actions.align(.centerX) }
+            IconButton("align.horizontal.right", help: "Align Right") { actions.align(.right) }
+            IconButton("align.vertical.top", help: "Align Top") { actions.align(.top) }
+            IconButton("align.vertical.center", help: "Center Vertically") { actions.align(.centerY) }
+            IconButton("align.vertical.bottom", help: "Align Bottom") { actions.align(.bottom) }
+        }
+        if selected.count >= 3 {
+            BarDivider()
+            HStack(spacing: 2) {
+                IconButton("distribute.horizontal", help: "Distribute Horizontally") { actions.distribute(.horizontal) }
+                IconButton("distribute.vertical", help: "Distribute Vertically") { actions.distribute(.vertical) }
+            }
+        }
+        BarDivider()
+        HStack(spacing: 4) {
+            Button(actions.grouped ? "Ungroup" : "Group") {
+                if actions.grouped { actions.ungroup() } else { actions.group() }
+            }
+            .help(actions.grouped ? "Ungroup (⇧⌥⌘G)" : "Group (⌥⌘G)")
+            Button("Container") { actions.contain() }
+                .help("Put in Container (⌥⌘K)")
+            Button("Symbol") { actions.makeSymbol() }
+                .help("Convert to Symbol (F8)")
+        }
+    }
+
+    // MARK: - Contextual Actions (when Style Inspector is already visible)
+
+    @ViewBuilder
+    private var contextualActionsBar: some View {
+        if let copy, let symbol = copy.symbol.flatMap({ document.model.symbolIndex[$0] }) {
+            BarDivider()
+            if !symbol.isButton, (symbol.timeline?.duration ?? 0) > 0 {
+                Picker("Plays", selection: playback(copy)) {
+                    Text("Over and over").tag(SymbolPlayback.loop)
+                    Text("Once").tag(SymbolPlayback.once)
+                    Text("Stands still").tag(SymbolPlayback.still)
+                    Text("When clicked").tag(SymbolPlayback.click)
+                }
+                .fixedSize()
+            }
+            Button("Edit Symbol") { document.editSymbol(of: copy.id) }
+                .help("Edit the symbol itself; every copy changes")
+            if let actions {
+                Button("Break Apart") { actions.breakApart() }
+                    .help("Turn this copy into plain shapes (⌘B)")
+            }
+        } else if selected.count == 1, let actions {
+            BarDivider()
+            HStack(spacing: 2) {
+                IconButton("square.3.layers.3d.top.filled", help: "Bring to Front (⌥⌘F)") { actions.reorder(.toFront) }
+                IconButton("square.2.layers.3d.top.filled", help: "Bring Forward") { actions.reorder(.forward) }
+                IconButton("square.2.layers.3d.bottom.filled", help: "Send Backward") { actions.reorder(.backward) }
+                IconButton("square.3.layers.3d.bottom.filled", help: "Send to Back (⌥⌘B)") { actions.reorder(.toBack) }
+            }
+            BarDivider()
+            HStack(spacing: 6) {
+                if selected[0].kind != .connector {
+                    Button("Container") { actions.contain() }
+                        .help("Put in Container (⌥⌘K)")
+                }
+                Button("Symbol") { actions.makeSymbol() }
+                    .help("Convert to Symbol (F8)")
+                Button("Link…") { actions.linkToElement() }
+                    .help("Click a shape to link to")
+            }
+        } else if selected.isEmpty {
+            BarDivider()
+            Text(style.isSketchy ? "Sketchy" : "Clean")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if let onResetStyle {
+                Button("Reset Style", action: onResetStyle)
+                    .help("Reset the default style for new shapes")
+            }
+            if let onOpenPalette {
+                BarDivider()
+                Button {
+                    onOpenPalette()
+                } label: {
+                    Label("Commands", systemImage: "command")
+                }
+                .help("Open Command Palette (⌘K)")
+            }
+        }
+    }
+
+    // MARK: - Quick Style Bar (when Style Inspector is hidden or another tab is active)
+
+    @ViewBuilder
+    private var quickStyleBar: some View {
         if let copy, let symbol = copy.symbol.flatMap({ document.model.symbolIndex[$0] }) {
             BarDivider()
             if !symbol.isButton, (symbol.timeline?.duration ?? 0) > 0 {
@@ -67,14 +179,15 @@ struct ContextBar: View {
             if !style.onlyTextBoxes {
                 BarDivider()
                 labeled("Stroke") {
-                    ColorPicker("Stroke", selection: style.stroke).labelsHidden()
+                    ColorSwatchPopover(
+                        title: "Stroke Color",
+                        color: style.stroke,
+                        palette: document.model.palette,
+                        chosenName: style.named(\.stroke),
+                        onPickPalette: { style.name(\.stroke, $0) }
+                    )
                     width
-                    Picker("Line", selection: style.binding(\.dash, "Change Line Style")) {
-                        ForEach(StyleChoices.dashes, id: \.0) { Text($0.1).tag($0.0) }
-                    }
-                    .labelsHidden()
-                    .fixedSize()
-                    .help("Line style")
+                    dashMenu
                 }
             }
             if onlyNotes {
@@ -83,18 +196,29 @@ struct ContextBar: View {
             } else if style.hasFill && !onlyConnectors && !style.onlyTextBoxes {
                 BarDivider()
                 labeled("Fill") {
-                    ColorPicker("Fill", selection: style.color(\.fill, "Change Fill Color"), supportsOpacity: true).labelsHidden()
-                    Picker("Fill pattern", selection: style.binding(\.fillStyle, "Change Fill Pattern")) {
-                        ForEach(StyleChoices.fills, id: \.0) { Text($0.1).tag($0.0) }
-                    }
-                    .labelsHidden()
-                    .fixedSize()
+                    ColorSwatchPopover(
+                        title: "Fill Color",
+                        color: style.color(\.fill, "Change Fill Color"),
+                        palette: document.model.palette,
+                        chosenName: style.named(\.fill),
+                        supportsOpacity: true,
+                        allowClear: true,
+                        onPickPalette: { style.name(\.fill, $0) }
+                    )
+                    fillMenu
                 }
             }
             if style.hasText {
                 BarDivider()
                 labeled("Text") {
-                    ColorPicker("Text", selection: style.text).labelsHidden()
+                    ColorSwatchPopover(
+                        title: "Text Color",
+                        color: style.text,
+                        palette: document.model.palette,
+                        chosenName: style.named(\.textColor),
+                        dimmed: style.hasLabels && !style.onlyTextBoxes && style.textFollowsStroke.wrappedValue,
+                        onPickPalette: { style.name(\.textColor, $0) }
+                    )
                     if style.hasLabels && !style.onlyTextBoxes { followStroke }
                     FontMenu(font: style.binding(\.font, "Change Font"))
                     textSize
@@ -126,7 +250,6 @@ struct ContextBar: View {
         }
     }
 
-
     private func labeled<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
         HStack(spacing: 4) {
             Text(title).foregroundStyle(.secondary)
@@ -137,13 +260,14 @@ struct ContextBar: View {
     /// Lit while labels take the stroke color; clicking it toggles that.
     private var followStroke: some View {
         let follows = style.textFollowsStroke
-        return Button { follows.wrappedValue.toggle() } label: {
-            Image(systemName: "link")
-                .foregroundStyle(follows.wrappedValue ? Color.accentColor : .secondary)
+        return IconButton(
+            "link",
+            help: follows.wrappedValue ? "Text matches the stroke color; click to color it separately"
+                                       : "Text has its own color; click to match the stroke again",
+            isActive: follows.wrappedValue
+        ) {
+            follows.wrappedValue.toggle()
         }
-        .buttonStyle(.borderless)
-        .help(follows.wrappedValue ? "Text matches the stroke color; click to color it separately"
-                                   : "Text has its own color; click to match the stroke again")
     }
 
     private static let widths: [Double] = [1, 1.5, 2, 3, 4, 6, 8, 12]
@@ -156,6 +280,30 @@ struct ContextBar: View {
         }
         .fixedSize()
         .help("Line width")
+    }
+
+    private var dashMenu: some View {
+        let d = style.binding(\.dash, "Change Line Style")
+        let label = StyleChoices.dashes.first { $0.0 == d.wrappedValue }?.1 ?? "Solid"
+        return Menu(label) {
+            ForEach(StyleChoices.dashes, id: \.0) { choice in
+                Button(choice.1) { d.wrappedValue = choice.0 }
+            }
+        }
+        .fixedSize()
+        .help("Line style")
+    }
+
+    private var fillMenu: some View {
+        let f = style.binding(\.fillStyle, "Change Fill Pattern")
+        let label = StyleChoices.fills.first { $0.0 == f.wrappedValue }?.1 ?? "Solid"
+        return Menu(label) {
+            ForEach(StyleChoices.fills, id: \.0) { choice in
+                Button(choice.1) { f.wrappedValue = choice.0 }
+            }
+        }
+        .fixedSize()
+        .help("Fill pattern")
     }
 
     private var textSize: some View {

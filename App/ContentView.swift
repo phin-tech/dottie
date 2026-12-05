@@ -14,11 +14,17 @@ struct ContentView: View {
     @AppStorage(Pref.newStyle) private var storedStyle = ""
     @AppStorage(Pref.routing) private var prefRouting = Pref.routingDefault
     @State private var showInspector = true
+    @State var showLibrary = false
+    @State var showCommandPalette = false
     @AppStorage(Pref.showRulers) private var showRulers = false
+    @AppStorage(Pref.showGrid) private var showGrid = true
     @State private var activeLayer: UUID?
     @State private var placeRequest: PlaceRequest?
     @State private var jumpRequest: JumpRequest?
+    @State private var zoomRequest: ZoomRequest?
+    @State private var canvasZoom: CGFloat = 1
     @SceneStorage("sidebarTab") private var sidebarTab: SidebarTab = .style
+    @SceneStorage("structureSubtab") private var structureSubtab: StructureSubtab = .layers
     /// The posed frame, kept between renders and shared by the context bar and the inspector: every control's
     /// binding reads it, so resolving it each time would cost a full resolve per control.
     @State private var frameCache = FrameCache()
@@ -40,43 +46,97 @@ struct ContentView: View {
     @ObservedObject private var host = ExtensionHost.shared
 
     var body: some View {
-        VStack(spacing: 0) {
-            if let id = document.editingSymbol, let symbol = document.page.symbolIndex[id] {
-                SymbolBar(pageName: document.page.name, symbolName: symbol.name,
-                          instances: document.page.elements.filter { $0.symbol == id }.count) {
-                    document.editingSymbol = nil
+        HStack(spacing: 0) {
+            if showLibrary {
+                VStack(spacing: 0) {
+                    HStack {
+                        Label("Library", systemImage: "books.vertical")
+                            .font(.callout)
+                            .fontWeight(.semibold)
+                        Spacer()
+                        IconButton("xmark", help: "Hide Library (⌥⌘L)") {
+                            withAnimation(.snappy(duration: 0.18)) { showLibrary = false }
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    Divider()
+                    LibraryPanel(document: document, selection: selection, place: { item, keep in
+                        placeRequest = PlaceRequest(source: .stencil(item, keepOriginalColors: keep))
+                    }, placeExtension: { extensionID, shape in
+                        placeRequest = PlaceRequest(source: .extensionShape(extensionID: extensionID, shape: shape))
+                    })
+                }
+                .frame(width: 236)
+                .background(.bar)
+                Divider()
+            }
+            VStack(spacing: 0) {
+                if let id = document.editingSymbol, let symbol = document.page.symbolIndex[id] {
+                    SymbolBar(pageName: document.page.name, symbolName: symbol.name,
+                              instances: document.page.elements.filter { $0.symbol == id }.count) {
+                        document.editingSymbol = nil
+                    }
+                    Divider()
+                }
+                ContextBar(document: document, style: selectionStyle, tool: tool, undoManager: undoManager,
+                           styleInspectorVisible: showInspector && sidebarTab == .style,
+                           actions: editorActions,
+                           onResetStyle: resetNewStyle,
+                           onOpenPalette: { showCommandPalette = true })
+                Divider()
+                CanvasView(document: document, tool: $tool, selection: $selection, style: newStyle, routing: newRouting,
+                           activeLayerID: activeLayer, placeRequest: $placeRequest, showRulers: showRulers,
+                           showGrid: showGrid, jumpRequest: $jumpRequest, zoomRequest: $zoomRequest,
+                           onZoomChange: { canvasZoom = $0 },
+                           fileURL: fileURL,
+                           playhead: document.model.timeline == nil || !playing ? nil : playhead,
+                           pose: poseTime,
+                           onExitPreview: { playing = false; playhead = nil },
+                           editorActions: { editorActions(for: $0) })
+                if document.model.timeline != nil {
+                    Divider()
+                    TimelinePanel(page: document.model, playhead: $playhead, playing: $playing, selectedKey: $selectedKey,
+                                  editingTiming: $editingTiming,
+                                  onSelect: { id in
+                                      playing = false
+                                      selection = [id]
+                                  },
+                                  onEdit: { name, change in editTimeline(name, change) },
+                                  onRenameScene: { t, name in
+                                      var next = document.model
+                                      next.renameScene(at: t, to: name)
+                                      guard next != document.model else { return }
+                                      document.commit(next, actionName: "Rename Scene", undoManager: undoManager)
+                                  })
                 }
                 Divider()
+                PageBar(document: document, undoManager: undoManager,
+                        selectionSummary: selectionSummary,
+                        zoom: canvasZoom,
+                        onZoomIn: { zoomRequest = ZoomRequest(action: .zoomIn) },
+                        onZoomOut: { zoomRequest = ZoomRequest(action: .zoomOut) },
+                        onZoomActual: { zoomRequest = ZoomRequest(action: .actualSize) },
+                        onZoomToFit: { zoomRequest = ZoomRequest(action: .zoomToFit) },
+                        onSetZoom: { zoomRequest = ZoomRequest(action: .set($0)) })
             }
-            ContextBar(document: document, style: selectionStyle, tool: tool, undoManager: undoManager)
-            Divider()
-            CanvasView(document: document, tool: $tool, selection: $selection, style: newStyle, routing: newRouting,
-                       activeLayerID: activeLayer, placeRequest: $placeRequest, showRulers: showRulers, jumpRequest: $jumpRequest,
-                       fileURL: fileURL,
-                       playhead: document.model.timeline == nil || !playing ? nil : playhead,
-                       pose: poseTime,
-                       onExitPreview: { playing = false; playhead = nil },
-                       editorActions: { editorActions(for: $0) })
-            if document.model.timeline != nil {
-                Divider()
-                TimelinePanel(page: document.model, playhead: $playhead, playing: $playing, selectedKey: $selectedKey,
-                              editingTiming: $editingTiming,
-                              onSelect: { id in
-                                  playing = false
-                                  selection = [id]
-                              },
-                              onEdit: { name, change in editTimeline(name, change) },
-                              onRenameScene: { t, name in
-                                  var next = document.model
-                                  next.renameScene(at: t, to: name)
-                                  guard next != document.model else { return }
-                                  document.commit(next, actionName: "Rename Scene", undoManager: undoManager)
-                              })
-            }
-            Divider()
-            PageBar(document: document, undoManager: undoManager)
         }
             .frame(minWidth: 400)
+            .overlay {
+                if showCommandPalette {
+                    ZStack(alignment: .top) {
+                        Color.black.opacity(0.22)
+                            .ignoresSafeArea()
+                            .onTapGesture { showCommandPalette = false }
+                        CommandPalette(actions: paletteActions) {
+                            showCommandPalette = false
+                        }
+                        .padding(.top, 56)
+                    }
+                    .transition(.opacity)
+                }
+            }
+            .animation(.easeOut(duration: 0.14), value: showCommandPalette)
             .onChange(of: document.currentPageID) { _, _ in
                 // Keep only what is on the new page: a link picked on another page brings its sources back selected.
                 selection = selection.intersection(document.model.elements.map(\.id))
@@ -99,49 +159,78 @@ struct ContentView: View {
             }
             .inspector(isPresented: $showInspector) {
                 VStack(spacing: 0) {
-                    Picker("Sidebar", selection: $sidebarTab) {
-                        ForEach(SidebarTab.allCases) { t in
-                            Image(systemName: t.symbol).accessibilityLabel(t.rawValue).help(t.help).tag(t)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .padding([.horizontal, .top], 12)
+                    InspectorTabBar(selection: $sidebarTab)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                    Divider()
                     switch sidebarTab {
-                    case .style, .behavior, .layers, .page:
+                    case .style, .behavior, .page:
                         Inspector(document: document, tab: sidebarTab, selection: selection, tool: tool, style: selectionStyle,
                                   activeLayer: $activeLayer, undoManager: undoManager, fileURL: fileURL,
+                                  actions: editorActions,
+                                  onResetStyle: resetNewStyle,
                                   onSelect: { selection = $0 }, onJump: { jumpRequest = JumpRequest(target: $0) },
                                   onOpenOutside: { OutsideLinks.open($0, from: fileURL) })
-                    case .anchors:
-                        AnchorsPanel(document: document, fileURL: fileURL) { jumpRequest = JumpRequest(target: $0) }
-                    case .library:
-                        LibraryPanel(document: document, selection: selection, place: { item, keep in
-                            placeRequest = PlaceRequest(source: .stencil(item, keepOriginalColors: keep))
-                        }, placeExtension: { extensionID, shape in
-                            placeRequest = PlaceRequest(source: .extensionShape(extensionID: extensionID, shape: shape))
-                        })
+                    case .layers:
+                        VStack(spacing: 0) {
+                            Picker("Structure", selection: $structureSubtab) {
+                                Text("Layers").tag(StructureSubtab.layers)
+                                Text("Anchors").tag(StructureSubtab.anchors)
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .controlSize(.small)
+                            .padding(.horizontal, 12)
+                            .padding(.top, 10)
+                            .padding(.bottom, 6)
+                            if structureSubtab == .layers {
+                                Inspector(document: document, tab: .layers, selection: selection, tool: tool, style: selectionStyle,
+                                          activeLayer: $activeLayer, undoManager: undoManager, fileURL: fileURL,
+                                          actions: editorActions,
+                                          onResetStyle: resetNewStyle,
+                                          onSelect: { selection = $0 }, onJump: { jumpRequest = JumpRequest(target: $0) },
+                                          onOpenOutside: { OutsideLinks.open($0, from: fileURL) })
+                            } else {
+                                AnchorsPanel(document: document, fileURL: fileURL) { jumpRequest = JumpRequest(target: $0) }
+                            }
+                        }
                     }
                 }
-                .inspectorColumnWidth(min: 250, ideal: 270, max: 360)
+                .inspectorColumnWidth(min: 256, ideal: 274, max: 360)
             }
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                Picker("Tool", selection: $tool) {
-                    ForEach(Tool.all) { t in
-                        Image(systemName: t.symbol)
-                            .accessibilityLabel(t.label)
-                            .tag(t)
-                            .help(t.shortcut.map { "\(t.label) (\(String($0).uppercased()))" } ?? t.label)
-                    }
+        .toolbar(id: "main") {
+            ToolbarItem(id: "library", placement: .navigation) {
+                Button {
+                    withAnimation(.snappy(duration: 0.18)) { showLibrary.toggle() }
+                } label: {
+                    Label("Library", systemImage: "books.vertical")
                 }
-                .pickerStyle(.segmented)
+                .help(showLibrary ? "Hide Library (⌥⌘L)" : "Show Library (⌥⌘L)")
             }
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItem(id: "tools", placement: .principal) {
+                ToolBarStrip(selection: $tool)
+            }
+            ToolbarItem(id: "commands", placement: .primaryAction) {
+                Button { showCommandPalette.toggle() } label: {
+                    Label("Commands", systemImage: "command")
+                }
+                .help("Command Palette (⌘K)")
+            }
+            ToolbarItem(id: "export", placement: .primaryAction) {
+                Menu {
+                    ForEach(ExportFormat.allCases, id: \.self) { f in
+                        Button("Export \(f.rawValue)…") { editorActions.export(f) }
+                    }
+                } label: {
+                    Label("Export", systemImage: "square.and.arrow.up")
+                }
+                .help("Export Drawing")
+            }
+            ToolbarItem(id: "inspector", placement: .primaryAction) {
                 Button { showInspector.toggle() } label: {
                     Label("Inspector", systemImage: "sidebar.trailing")
                 }
-                .help(showInspector ? "Hide Inspector" : "Show Inspector")
+                .help(showInspector ? "Hide Inspector (⌥⌘I)" : "Show Inspector (⌥⌘I)")
             }
         }
         .onChange(of: fileURL, initial: true) { _, url in
@@ -226,6 +315,119 @@ extension ContentView {
         }
     }
 
+    /// Resets the style for new shapes back to defaults.
+    func resetNewStyle() {
+        newStyle = Style()
+        newRouting = .straight
+        storedStyle = ""
+        prefRouting = Pref.routingDefault
+    }
+
+    /// Brief selection summary for the bottom status bar.
+    var selectionSummary: String? {
+        let items = selectionStyle.selected
+        guard !items.isEmpty else { return nil }
+        if items.count > 1 { return "\(items.count) selected" }
+        let e = items[0]
+        if e.kind == .connector { return "Connector" }
+        return "\(Int(e.width.rounded())) × \(Int(e.height.rounded())) pt"
+    }
+
+    /// All searchable commands for the ⌘K Command Palette.
+    @MainActor
+    var paletteActions: [PaletteAction] {
+        var list: [PaletteAction] = []
+        let act = editorActions
+
+        // Tools
+        for t in Tool.all {
+            list.append(PaletteAction(
+                id: "tool.\(t.id)",
+                title: "Tool: \(t.label)",
+                category: "Tools",
+                symbol: t.symbol,
+                shortcut: t.shortcut.map { String($0).uppercased() }
+            ) { tool = t })
+        }
+
+        // View & Canvas
+        list.append(PaletteAction(id: "view.zoomFit", title: "Zoom to Fit", category: "View", symbol: "arrow.up.left.and.arrow.down.right", shortcut: "⌘9") {
+            zoomRequest = ZoomRequest(action: .zoomToFit)
+        })
+        list.append(PaletteAction(id: "view.zoomActual", title: "Actual Size (100%)", category: "View", symbol: "1.magnifyingglass", shortcut: "⌘0") {
+            zoomRequest = ZoomRequest(action: .actualSize)
+        })
+        list.append(PaletteAction(id: "view.grid", title: showGrid ? "Hide Dot Grid" : "Show Dot Grid", category: "View", symbol: "grid", shortcut: "⌘'") {
+            showGrid.toggle()
+        })
+        list.append(PaletteAction(id: "view.rulers", title: showRulers ? "Hide Rulers & Guides" : "Show Rulers & Guides", category: "View", symbol: "ruler", shortcut: "⇧⌘R") {
+            showRulers.toggle()
+        })
+        list.append(PaletteAction(id: "view.library", title: showLibrary ? "Hide Library" : "Show Library", category: "View", symbol: "books.vertical", shortcut: "⌥⌘L") {
+            withAnimation(.snappy(duration: 0.18)) { showLibrary.toggle() }
+        })
+        list.append(PaletteAction(id: "view.inspector", title: showInspector ? "Hide Inspector" : "Show Inspector", category: "View", symbol: "sidebar.trailing", shortcut: "⌥⌘I") {
+            showInspector.toggle()
+        })
+
+        // Arrange (when selection exists)
+        if selection.count >= 2 {
+            list.append(PaletteAction(id: "arrange.group", title: act.grouped ? "Ungroup Selection" : "Group Selection", category: "Arrange", symbol: "square.on.square", shortcut: act.grouped ? "⇧⌥⌘G" : "⌥⌘G") {
+                if act.grouped { act.ungroup() } else { act.group() }
+            })
+            list.append(PaletteAction(id: "arrange.alignL", title: "Align Left", category: "Arrange", symbol: "align.horizontal.left", shortcut: nil) { act.align(.left) })
+            list.append(PaletteAction(id: "arrange.alignCX", title: "Align Center Horizontally", category: "Arrange", symbol: "align.horizontal.center", shortcut: nil) { act.align(.centerX) })
+            list.append(PaletteAction(id: "arrange.alignR", title: "Align Right", category: "Arrange", symbol: "align.horizontal.right", shortcut: nil) { act.align(.right) })
+            list.append(PaletteAction(id: "arrange.alignT", title: "Align Top", category: "Arrange", symbol: "align.vertical.top", shortcut: nil) { act.align(.top) })
+            list.append(PaletteAction(id: "arrange.alignCY", title: "Align Center Vertically", category: "Arrange", symbol: "align.vertical.center", shortcut: nil) { act.align(.centerY) })
+            list.append(PaletteAction(id: "arrange.alignB", title: "Align Bottom", category: "Arrange", symbol: "align.vertical.bottom", shortcut: nil) { act.align(.bottom) })
+        }
+        if selection.count >= 3 {
+            list.append(PaletteAction(id: "arrange.distH", title: "Distribute Horizontally", category: "Arrange", symbol: "distribute.horizontal", shortcut: nil) { act.distribute(.horizontal) })
+            list.append(PaletteAction(id: "arrange.distV", title: "Distribute Vertically", category: "Arrange", symbol: "distribute.vertical", shortcut: nil) { act.distribute(.vertical) })
+        }
+        if !selection.isEmpty {
+            list.append(PaletteAction(id: "arrange.contain", title: "Put in Container", category: "Arrange", symbol: "rectangle.dashed", shortcut: "⌥⌘K") { act.contain() })
+            list.append(PaletteAction(id: "arrange.symbol", title: "Convert to Symbol", category: "Arrange", symbol: "square.on.square.dashed", shortcut: "F8") { act.makeSymbol() })
+            list.append(PaletteAction(id: "arrange.front", title: "Bring to Front", category: "Arrange", symbol: "square.3.layers.3d.top.filled", shortcut: "⌥⌘F") { act.reorder(.toFront) })
+            list.append(PaletteAction(id: "arrange.back", title: "Send to Back", category: "Arrange", symbol: "square.3.layers.3d.bottom.filled", shortcut: "⌥⌘B") { act.reorder(.toBack) })
+        }
+
+        // Page & Themes
+        list.append(PaletteAction(id: "page.new", title: "New Page", category: "Page", symbol: "doc.badge.plus", shortcut: "⌥⌘N") { act.newPage() })
+        list.append(PaletteAction(id: "page.dup", title: "Duplicate Page", category: "Page", symbol: "plus.square.on.square", shortcut: nil) { act.duplicatePage() })
+        for theme in Theme.all {
+            list.append(PaletteAction(id: "theme.\(theme.id)", title: "Theme: \(theme.name)", category: "Theme", symbol: "paintpalette", shortcut: nil) {
+                var next = document.model
+                try? DiagramOps.setTheme(&next, id: theme.id)
+                document.commit(next, actionName: "Change Theme", undoManager: undoManager)
+            })
+        }
+
+        // Animate
+        if !act.hasAnimation {
+            list.append(PaletteAction(id: "anim.new", title: "New Animation", category: "Animate", symbol: "film", shortcut: nil) { act.newAnimation() })
+        }
+        list.append(PaletteAction(id: "anim.scene", title: "Add Scene Marker", category: "Animate", symbol: "flag", shortcut: nil) { act.addScene(nil) })
+        for buildStyle in BuildStyle.allCases {
+            list.append(PaletteAction(id: "anim.build.\(buildStyle.title)", title: "Build Diagram: \(buildStyle.title)", category: "Animate", symbol: "sparkles", shortcut: nil) { act.buildDiagram(buildStyle) })
+        }
+
+        // Scripts & Extensions
+        list.append(PaletteAction(id: "script.console", title: "Open Script Console…", category: "Script", symbol: "curlybraces", shortcut: "⌥⌘J") { act.openScriptConsole() })
+        for item in ExtensionHost.shared.commands {
+            list.append(PaletteAction(
+                id: "ext.\(item.extension.manifest.id).\(item.command.id)",
+                title: item.command.name,
+                category: item.command.category ?? item.extension.manifest.name,
+                symbol: "puzzlepiece",
+                shortcut: nil
+            ) { act.runExtensionCommand(item.extension, item.command) })
+        }
+
+        return list
+    }
+
     /// Lets `scripts/dottie-debug.py` drive this window in Debug builds (see `DebugDriver`).
     @MainActor
     func registerDebugHooks() {
@@ -242,7 +444,7 @@ extension ContentView {
 }
 
 enum SidebarTab: String, CaseIterable, Identifiable {
-    case style = "Style", behavior = "Behavior", layers = "Layers", anchors = "Anchors", page = "Page", library = "Library"
+    case style = "Style", behavior = "Behavior", layers = "Layers", page = "Page"
     var id: String { rawValue }
 
     var symbol: String {
@@ -250,20 +452,57 @@ enum SidebarTab: String, CaseIterable, Identifiable {
         case .style: "paintbrush"
         case .behavior: "cursorarrow.click.2"
         case .layers: "square.3.layers.3d"
-        case .anchors: "bookmark"
         case .page: "doc"
-        case .library: "books.vertical"
         }
     }
 
     var help: String {
         switch self {
-        case .style: "Style: how the selection looks"
+        case .style: "Style: appearance, colors, typography and geometry"
         case .behavior: "Behavior: links, clicks on the web, and how a symbol's copy plays"
-        case .layers: "Layers"
-        case .anchors: "Anchors: the drawing's anchored shapes, to go to or link to"
+        case .layers: "Layers & Anchors: organize shapes and anchored jump targets"
         case .page: "Page: theme, rulers and guides"
-        case .library: "Library: stencils to place"
+        }
+    }
+}
+
+enum StructureSubtab: String, CaseIterable, Identifiable {
+    case layers = "Layers", anchors = "Anchors"
+    var id: String { rawValue }
+}
+
+/// Clean 4-tab bar for the right inspector with icon + label so every tab is immediately legible.
+private struct InspectorTabBar: View {
+    @Binding var selection: SidebarTab
+    @State private var hovered: SidebarTab?
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(SidebarTab.allCases) { tab in
+                let isSelected = selection == tab
+                let isHovered = hovered == tab
+                Button { selection = tab } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: tab.symbol)
+                            .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                        Text(tab.rawValue)
+                            .font(.system(size: 10, weight: isSelected ? .semibold : .regular))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 5)
+                    .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(isSelected ? Color.accentColor.opacity(0.14) : (isHovered ? Color.primary.opacity(0.06) : .clear))
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .onHover { hovered = $0 ? tab : (hovered == tab ? nil : hovered) }
+                .help(tab.help)
+                .accessibilityLabel(tab.rawValue)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
         }
     }
 }
@@ -278,6 +517,8 @@ struct Inspector: View {
     var undoManager: UndoManager?
     /// Where the drawing is saved, which links to other drawings are written relative to.
     var fileURL: URL?
+    var actions: EditorActions? = nil
+    var onResetStyle: (() -> Void)? = nil
     var onSelect: (Set<UUID>) -> Void = { _ in }
     var onJump: (UUID) -> Void = { _ in }
     var onOpenOutside: (OutsideLink) -> Void = { _ in }
@@ -286,94 +527,217 @@ struct Inspector: View {
     private var selected: [Element] { style.selected }
 
     var body: some View {
-        Form {
-            switch tab {
-            case .style: styleTab
-            case .behavior: behaviorTab
-            case .layers:
-                LayersSection(document: document, selection: selection, activeLayer: $activeLayer, undoManager: undoManager,
-                              onSelect: onSelect)
-            case .page: pageTab
-            case .anchors, .library: EmptyView()
+        if tab == .style {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    styleTab
+                }
             }
+            .controlSize(.small)
+        } else {
+            Form {
+                switch tab {
+                case .style: EmptyView()
+                case .behavior: behaviorTab
+                case .layers:
+                    LayersSection(document: document, selection: selection, activeLayer: $activeLayer, undoManager: undoManager,
+                                  onSelect: onSelect)
+                case .page: pageTab
+                }
+            }
+            .formStyle(.grouped)
         }
-        .formStyle(.grouped)
     }
 
     // MARK: Style
 
     @ViewBuilder private var styleTab: some View {
         if selected.count == 1, let e = selected.first, let ref = e.extension {
-            ExtensionShapeSection(document: document, elementID: e.id, ref: ref, undoManager: undoManager)
-        }
-        Section(selected.isEmpty ? "Style for New Shapes" : "Style") {
-            Picker("Look", selection: style.look) {
-                Text("Sketchy").tag(true)
-                Text("Clean").tag(false)
+            Form {
+                ExtensionShapeSection(document: document, elementID: e.id, ref: ref, undoManager: undoManager)
             }
-            .pickerStyle(.segmented)
-            ValueSlider(title: "Opacity", value: style.binding(\.opacityLevel, "Change Opacity"), range: 0...1, format: Self.percent)
+            .formStyle(.grouped)
+            .fixedSize(horizontal: false, vertical: true)
+            Divider()
         }
+
+        if selected.count == 1, let e = selected.first, e.kind != .connector {
+            geometrySection(e)
+            Divider()
+        } else if selected.count >= 2, let actions {
+            arrangeSection(actions)
+            Divider()
+        }
+
+        InspectorSection(selected.isEmpty ? "New Shapes" : "Appearance", headerTrailing: {
+            if selected.isEmpty, let onResetStyle {
+                Button("Reset", action: onResetStyle)
+                    .buttonStyle(.plain)
+                    .font(.caption)
+                    .foregroundStyle(Color.accentColor)
+                    .help("Reset the default style for new shapes")
+            }
+        }) {
+            InspectorRow(label: "Look") {
+                Picker("Look", selection: style.look) {
+                    Text("Sketchy").tag(true)
+                    Text("Clean").tag(false)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+            if style.isSketchy {
+                InspectorRow(label: "Rough") {
+                    CompactSlider(value: style.binding(\.roughness, "Change Roughness"), range: 0.2...3, format: Self.decimal)
+                }
+                InspectorRow(label: "Bowing") {
+                    CompactSlider(value: style.binding(\.bowing, "Change Bowing"), range: 0...3, format: Self.decimal)
+                }
+            }
+            InspectorRow(label: "Opacity") {
+                CompactSlider(value: style.binding(\.opacityLevel, "Change Opacity"), range: 0...1, format: Self.percent)
+            }
+        }
+
         // Each part with its own color: the outline, the fill, the text.
         if !style.onlyTextBoxes {
-            Section("Stroke") {
-                ColorPicker("Color", selection: style.stroke)
-                PaletteSwatches(palette: document.model.palette, chosen: style.named(\.stroke)) { style.name(\.stroke, $0) }
-                ValueSlider(title: "Width", value: style.binding(\.strokeWidth, "Change Stroke Width"), range: 1...12, format: Self.points)
-                Picker("Line", selection: style.binding(\.dash, "Change Line Style")) {
-                    ForEach(StyleChoices.dashes, id: \.0) { Text($0.1).tag($0.0) }
+            Divider()
+            InspectorSection("Stroke") {
+                InspectorRow(label: "Color") {
+                    ColorSwatchPopover(
+                        title: "Stroke Color",
+                        color: style.stroke,
+                        palette: document.model.palette,
+                        chosenName: style.named(\.stroke),
+                        showTokenName: true,
+                        onPickPalette: { style.name(\.stroke, $0) }
+                    )
+                    Spacer(minLength: 0)
+                }
+                if !document.model.palette.isEmpty {
+                    PaletteSwatches(palette: document.model.palette, chosen: style.named(\.stroke)) { style.name(\.stroke, $0) }
+                        .padding(.leading, 70)
+                }
+                InspectorRow(label: "Width") {
+                    CompactSlider(value: style.binding(\.strokeWidth, "Change Stroke Width"), range: 1...12, format: Self.points)
+                }
+                InspectorRow(label: "Line") {
+                    Picker("Line", selection: style.binding(\.dash, "Change Line Style")) {
+                        ForEach(StyleChoices.dashes, id: \.0) { Text($0.1).tag($0.0) }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         }
+
         if style.hasFill && !style.onlyTextBoxes && !(tool == .note || (!selected.isEmpty && selected.allSatisfy { $0.kind == .note })) {
-            Section("Fill") {
-                ColorPicker("Color", selection: style.color(\.fill, "Change Fill Color"), supportsOpacity: true)
-                PaletteSwatches(palette: document.model.palette, chosen: style.named(\.fill)) { style.name(\.fill, $0) }
-                Picker("Pattern", selection: style.binding(\.fillStyle, "Change Fill Pattern")) {
-                    ForEach(StyleChoices.fills, id: \.0) { Text($0.1).tag($0.0) }
+            Divider()
+            InspectorSection("Fill") {
+                InspectorRow(label: "Color") {
+                    ColorSwatchPopover(
+                        title: "Fill Color",
+                        color: style.color(\.fill, "Change Fill Color"),
+                        palette: document.model.palette,
+                        chosenName: style.named(\.fill),
+                        supportsOpacity: true,
+                        allowClear: true,
+                        showTokenName: true,
+                        onPickPalette: { style.name(\.fill, $0) }
+                    )
+                    Spacer(minLength: 0)
+                }
+                if !document.model.palette.isEmpty {
+                    PaletteSwatches(palette: document.model.palette, chosen: style.named(\.fill)) { style.name(\.fill, $0) }
+                        .padding(.leading, 70)
+                }
+                InspectorRow(label: "Pattern") {
+                    Picker("Pattern", selection: style.binding(\.fillStyle, "Change Fill Pattern")) {
+                        ForEach(StyleChoices.fills, id: \.0) { Text($0.1).tag($0.0) }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if style.binding(\.fillStyle, "").wrappedValue == .grid {
                     let cell = style.binding(\.cellSize, "Change Grid Size")
-                    Stepper(value: cell, in: 10...200, step: 5) {
-                        LabeledContent("Grid cell", value: "\(Int(cell.wrappedValue)) pt")
+                    InspectorRow(label: "Grid cell") {
+                        Stepper(value: cell, in: 10...200, step: 5) {
+                            Text("\(Int(cell.wrappedValue)) pt").monospacedDigit().foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
         }
+
         if style.hasText {
-            Section("Text") {
-                ColorPicker("Color", selection: style.text)
+            Divider()
+            InspectorSection("Text", headerTrailing: {
                 if style.hasLabels && !style.onlyTextBoxes {
-                    Toggle("Same as stroke", isOn: style.textFollowsStroke)
-                        .help("Labels take the stroke color until you pick one for them")
+                    let follows = style.textFollowsStroke
+                    Button { follows.wrappedValue.toggle() } label: {
+                        Label(follows.wrappedValue ? "Linked" : "Custom", systemImage: "link")
+                            .font(.caption2)
+                            .foregroundStyle(follows.wrappedValue ? Color.accentColor : .secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(follows.wrappedValue ? "Labels follow stroke color; click to customize" : "Click to match stroke color again")
                 }
-                LabeledContent("Font") { FontMenu(font: style.binding(\.font, "Change Font")) }
+            }) {
+                let isLinked = style.hasLabels && !style.onlyTextBoxes && style.textFollowsStroke.wrappedValue
+                InspectorRow(label: "Color") {
+                    ColorSwatchPopover(
+                        title: "Text Color",
+                        color: style.text,
+                        palette: document.model.palette,
+                        chosenName: isLinked ? style.named(\.stroke) : style.named(\.textColor),
+                        showTokenName: true,
+                        dimmed: isLinked,
+                        onPickPalette: { style.name(\.textColor, $0) }
+                    )
+                    Spacer(minLength: 0)
+                }
+                InspectorRow(label: "Font") {
+                    FontMenu(font: style.binding(\.font, "Change Font"))
+                    Spacer(minLength: 0)
+                }
                 let size = style.binding(\.fontSize, "Change Text Size")
-                ValueSlider(title: "Size", value: Binding(get: { size.wrappedValue }, set: { size.wrappedValue = $0.rounded() }),
-                            range: 8...96, format: Self.points)
+                InspectorRow(label: "Size") {
+                    CompactSlider(value: Binding(get: { size.wrappedValue }, set: { size.wrappedValue = $0.rounded() }),
+                                  range: 8...96, format: Self.points)
+                }
             }
         }
-        // Roughness and bowing mean nothing to a clean drawing, so they only show while it is sketchy.
-        if style.isSketchy {
-            Section("Sketchiness") {
-                ValueSlider(title: "Roughness", value: style.binding(\.roughness, "Change Roughness"), range: 0.2...3, format: Self.decimal)
-                ValueSlider(title: "Bowing", value: style.binding(\.bowing, "Change Bowing"), range: 0...3, format: Self.decimal)
-            }
-        }
+
         if tool == .note || (!selected.isEmpty && selected.allSatisfy { $0.kind == .note }) {
-            Section("Note") { NoteSwatches(fill: style.binding(\.fill, "Change Note Color")) }
+            Divider()
+            InspectorSection("Note") {
+                NoteSwatches(fill: style.binding(\.fill, "Change Note Color"))
+            }
         }
+
         if tool == .connector || !style.selectedConnectors.isEmpty {
-            Section("Connector") {
-                Picker("Routing", selection: style.routing) {
-                    ForEach(StyleChoices.routings, id: \.0) { Text($0.1).tag($0.0) }
+            Divider()
+            InspectorSection("Connector") {
+                InspectorRow(label: "Routing") {
+                    Picker("Routing", selection: style.routing) {
+                        ForEach(StyleChoices.routings, id: \.0) { Text($0.1).tag($0.0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
                 }
-                .pickerStyle(.segmented)
-                Picker("Start", selection: style.head(\.startHead, "Change Start Arrowhead")) {
-                    ForEach(StyleChoices.heads, id: \.0) { Text($0.1).tag($0.0) }
+                InspectorRow(label: "Start") {
+                    Picker("Start", selection: style.head(\.startHead, "Change Start Arrowhead")) {
+                        ForEach(StyleChoices.heads, id: \.0) { Text($0.1).tag($0.0) }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Picker("End", selection: style.head(\.endHead, "Change End Arrowhead")) {
-                    ForEach(StyleChoices.heads, id: \.0) { Text($0.1).tag($0.0) }
+                InspectorRow(label: "End") {
+                    Picker("End", selection: style.head(\.endHead, "Change End Arrowhead")) {
+                        ForEach(StyleChoices.heads, id: \.0) { Text($0.1).tag($0.0) }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 Toggle("Hop over crossings", isOn: style.hops)
                     .help("Draw a small arc where the line crosses a connector beneath it")
@@ -388,6 +752,78 @@ struct Inspector: View {
                 }
             }
         }
+    }
+
+    private func geometrySection(_ element: Element) -> some View {
+        InspectorSection("Geometry") {
+            HStack(spacing: 8) {
+                GeometryNumberField(label: "X", value: geometryBinding(element.id, \.x, "Move"))
+                GeometryNumberField(label: "Y", value: geometryBinding(element.id, \.y, "Move"))
+            }
+            HStack(spacing: 8) {
+                GeometryNumberField(label: "W", value: geometryBinding(element.id, \.width, "Resize", min: 4))
+                GeometryNumberField(label: "H", value: geometryBinding(element.id, \.height, "Resize", min: 4))
+            }
+            HStack(spacing: 8) {
+                GeometryNumberField(label: "°", value: rotationBinding(element.id))
+                    .frame(maxWidth: 112)
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    private func arrangeSection(_ actions: EditorActions) -> some View {
+        InspectorSection("Arrange") {
+            HStack(spacing: 4) {
+                IconButton("align.horizontal.left", help: "Align Left") { actions.align(.left) }
+                IconButton("align.horizontal.center", help: "Center Horizontally") { actions.align(.centerX) }
+                IconButton("align.horizontal.right", help: "Align Right") { actions.align(.right) }
+                Spacer(minLength: 4)
+                IconButton("align.vertical.top", help: "Align Top") { actions.align(.top) }
+                IconButton("align.vertical.center", help: "Center Vertically") { actions.align(.centerY) }
+                IconButton("align.vertical.bottom", help: "Align Bottom") { actions.align(.bottom) }
+            }
+            if selected.count >= 3 {
+                HStack(spacing: 6) {
+                    Button { actions.distribute(.horizontal) } label: {
+                        Label("Distribute H", systemImage: "distribute.horizontal")
+                    }
+                    Button { actions.distribute(.vertical) } label: {
+                        Label("Distribute V", systemImage: "distribute.vertical")
+                    }
+                }
+            }
+        }
+    }
+
+    private func geometryBinding(_ id: UUID, _ kp: WritableKeyPath<Element, Double>, _ actionName: String, min minValue: Double? = nil) -> Binding<Double> {
+        Binding(
+            get: { selected.first(where: { $0.id == id })?[keyPath: kp] ?? 0 },
+            set: { raw in
+                let clamped = minValue.map { max($0, raw) } ?? raw
+                style.edit(actionName) { next in
+                    guard let i = next.elements.firstIndex(where: { $0.id == id }) else { return }
+                    next.elements[i][keyPath: kp] = clamped
+                }
+            }
+        )
+    }
+
+    private func rotationBinding(_ id: UUID) -> Binding<Double> {
+        Binding(
+            get: {
+                let rad = selected.first(where: { $0.id == id })?.rotation ?? 0
+                return (rad * 180 / .pi).rounded()
+            },
+            set: { deg in
+                let normalized = deg.truncatingRemainder(dividingBy: 360)
+                let rad = abs(normalized) < 1e-4 ? nil : normalized * .pi / 180
+                style.edit("Rotate") { next in
+                    guard let i = next.elements.firstIndex(where: { $0.id == id }) else { return }
+                    next.elements[i].rotation = rad
+                }
+            }
+        )
     }
 
     static func points(_ v: Double) -> String { decimal(v) + " pt" }
@@ -791,6 +1227,7 @@ extension Element {
 private struct ElementRow: View {
     var element: Element
     var isSelected: Bool
+    @State private var isHovered = false
 
     private var symbol: String {
         switch element.kind {
@@ -816,8 +1253,12 @@ private struct ElementRow: View {
         .padding(.vertical, 1)
         .padding(.leading, 22)
         .padding(.horizontal, 4)
-        .background(isSelected ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 5))
+        .background(
+            RoundedRectangle(cornerRadius: 5)
+                .fill(isSelected ? Color.accentColor.opacity(0.18) : (isHovered ? Color.primary.opacity(0.06) : .clear))
+        )
         .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
     }
 }
 
@@ -835,6 +1276,7 @@ private struct LayerRow: View {
     var renameRequested = false
     var didStartRename: () -> Void = {}
     @State private var name = ""
+    @State private var isHovered = false
     @FocusState private var nameFocused: Bool
 
     var body: some View {
@@ -853,8 +1295,12 @@ private struct LayerRow: View {
         .buttonStyle(.borderless)
         .padding(.vertical, 2)
         .padding(.horizontal, 4)
-        .background(isActive ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 5))
+        .background(
+            RoundedRectangle(cornerRadius: 5)
+                .fill(isActive ? Color.accentColor.opacity(0.18) : (isHovered ? Color.primary.opacity(0.06) : .clear))
+        )
         .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
         .onTapGesture(perform: select)
         .onAppear { name = layer.name }
         .onChange(of: layer.name) { _, n in name = n }

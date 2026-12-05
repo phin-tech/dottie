@@ -68,6 +68,7 @@ struct DottieCommands: Commands {
     @FocusedBinding(\.tool) private var tool
     @FocusedValue(\.editor) private var editor
     @AppStorage(Pref.showRulers) private var showRulers = false
+    @AppStorage(Pref.showGrid) private var showGrid = true
     @AppStorage("onionSkin") private var onionSkin = false
 
     private func send(_ action: Selector) { NSApp.sendAction(action, to: nil, from: nil) }
@@ -107,9 +108,15 @@ struct DottieCommands: Commands {
             Button("Actual Size") { send(#selector(CanvasNSView.zoomActualSize(_:))) }
                 .keyboardShortcut("0")
             Button("Zoom to Fit") { send(#selector(CanvasNSView.zoomToFit(_:))) }
-                .help("Fit the whole page in the window (⇧1 on the canvas)")
+                .keyboardShortcut("9")
+                .help("Fit the whole page in the window (⌘9 or ⇧1 on the canvas)")
+            Toggle("Show Grid", isOn: $showGrid)
+                .keyboardShortcut("'")
             Toggle("Show Rulers", isOn: $showRulers)
                 .keyboardShortcut("r", modifiers: [.command, .shift])
+            Button("Toggle Library") { editor?.toggleLibrary() }
+                .keyboardShortcut("l", modifiers: [.command, .option])
+                .disabled(editor == nil)
             Toggle("Onion Skin", isOn: $onionSkin)
                 .help("While posing, show the frames just before and after faintly")
             Divider()
@@ -123,6 +130,9 @@ struct DottieCommands: Commands {
         CommandGroup(after: .pasteboard) {
             Button("Duplicate") { send(#selector(CanvasNSView.duplicate(_:))) }
                 .keyboardShortcut("d")
+            Button("Command Palette…") { editor?.openCommandPalette() }
+                .keyboardShortcut("k", modifiers: .command)
+                .disabled(editor == nil)
             Divider()
             Button("Link to Element…") { editor?.linkToElement() }
                 .disabled((editor?.selectionCount ?? 0) == 0)

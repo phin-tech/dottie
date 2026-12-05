@@ -8,23 +8,138 @@ struct PaletteSwatches: View {
     /// The name currently chosen, if the selection's color is a palette color.
     let chosen: String?
     let pick: (PaletteColor) -> Void
+    @State private var hovered: String?
 
     var body: some View {
         HStack(spacing: 6) {
             ForEach(palette, id: \.name) { p in
+                let isSelected = chosen?.lowercased() == p.name.lowercased()
+                let isHovered = hovered == p.name
                 Button { pick(p) } label: {
                     Circle()
                         .fill(Color(.sRGB, red: p.color.r, green: p.color.g, blue: p.color.b, opacity: p.color.a))
                         .frame(width: 16, height: 16)
-                        .overlay(Circle().strokeBorder(.black.opacity(0.15)))
+                        .overlay(Circle().strokeBorder(.black.opacity(0.18)))
                         .padding(2)
-                        .overlay(Circle().strokeBorder(Color.accentColor, lineWidth: chosen?.lowercased() == p.name.lowercased() ? 2 : 0))
+                        .overlay(
+                            Circle().strokeBorder(
+                                isSelected ? Color.accentColor : (isHovered ? Color.primary.opacity(0.35) : .clear),
+                                lineWidth: isSelected ? 2 : 1.5
+                            )
+                        )
                 }
                 .buttonStyle(.plain)
+                .onHover { hovered = $0 ? p.name : (hovered == p.name ? nil : hovered) }
                 .help(p.name)
                 .accessibilityLabel(p.name)
-                .accessibilityAddTraits(chosen?.lowercased() == p.name.lowercased() ? .isSelected : [])
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
+        }
+    }
+}
+
+/// A compact color swatch that opens a popover with both the page's semantic palette colors and a custom
+/// system color picker, so picking a color from either the Context Bar or Inspector preserves palette theming.
+struct ColorSwatchPopover: View {
+    var title: String
+    @Binding var color: Color
+    var palette: [PaletteColor]
+    var chosenName: String?
+    var supportsOpacity: Bool = false
+    var allowClear: Bool = false
+    var showTokenName: Bool = false
+    var dimmed: Bool = false
+    var onPickPalette: (PaletteColor) -> Void
+
+    @State private var open = false
+    @State private var isHovered = false
+
+    private var isClear: Bool {
+        guard allowClear else { return false }
+        let ns = NSColor(color).usingColorSpace(.sRGB)
+        return (ns?.alphaComponent ?? 1) < 0.01
+    }
+
+    var body: some View {
+        Button { open.toggle() } label: {
+            HStack(spacing: 6) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(isClear ? Color.clear : color)
+                    if isClear {
+                        RoundedRectangle(cornerRadius: 4)
+                            .strokeBorder(Color.secondary.opacity(0.35), lineWidth: 1)
+                        Path { p in
+                            p.move(to: CGPoint(x: 3, y: 15))
+                            p.addLine(to: CGPoint(x: 23, y: 3))
+                        }
+                        .stroke(Color.red.opacity(0.75), lineWidth: 1.5)
+                    } else {
+                        RoundedRectangle(cornerRadius: 4)
+                            .strokeBorder(.primary.opacity(isHovered ? 0.35 : 0.18), lineWidth: 1)
+                    }
+                }
+                .frame(width: 26, height: 18)
+                .opacity(dimmed ? 0.55 : 1)
+
+                if showTokenName {
+                    if let chosenName {
+                        Text(chosenName)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    } else if isClear {
+                        Text("None")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(.horizontal, showTokenName ? 4 : 0)
+            .padding(.vertical, 2)
+            .background(
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(isHovered ? Color.primary.opacity(0.06) : .clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(chosenName.map { "\(title): \($0) (palette)" } ?? title)
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 10) {
+                if !palette.isEmpty {
+                    HStack {
+                        Text("Palette")
+                            .font(.caption)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(.secondary)
+                            .textCase(.uppercase)
+                        Spacer()
+                        if let chosenName {
+                            Text(chosenName)
+                                .font(.caption)
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    }
+                    PaletteSwatches(palette: palette, chosen: chosenName) { p in
+                        onPickPalette(p)
+                    }
+                    Divider()
+                }
+                HStack {
+                    ColorPicker("Custom Color", selection: $color, supportsOpacity: supportsOpacity)
+                    if allowClear {
+                        Button("None") {
+                            color = .clear
+                            open = false
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+            .padding(12)
+            .frame(minWidth: 210)
         }
     }
 }

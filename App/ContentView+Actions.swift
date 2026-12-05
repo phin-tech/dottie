@@ -167,7 +167,9 @@ extension ContentView {
             } },
             runExtensionCommand: { rt, command in startCommand(rt, command, selection: ids) },
             repeatLastCommand: { repeatLastExtensionCommand() },
-            updateExtensionShapes: { updateExtensionShapes() })
+            updateExtensionShapes: { updateExtensionShapes() },
+            toggleLibrary: { withAnimation(.snappy(duration: 0.18)) { showLibrary.toggle() } },
+            openCommandPalette: { showCommandPalette.toggle() })
     }
 
     /// An animation edit that can fail or do nothing: beeps instead of committing in either case.

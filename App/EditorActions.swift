@@ -143,6 +143,9 @@ struct EditorActions {
     var runExtensionCommand: (ExtensionRuntime, CommandDefinition) -> Void
     var repeatLastCommand: () -> Void
     var updateExtensionShapes: () -> Void
+    // Workspace UI
+    var toggleLibrary: () -> Void = {}
+    var openCommandPalette: () -> Void = {}
 }
 
 /// The ways Animate ▸ Build Diagram reveals a page.

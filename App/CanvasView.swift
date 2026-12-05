@@ -37,6 +37,15 @@ struct JumpRequest: Equatable {
     var target: UUID
 }
 
+/// Asks the canvas to change its zoom level from SwiftUI controls (such as the bottom status bar).
+struct ZoomRequest: Equatable {
+    enum Action: Equatable {
+        case zoomIn, zoomOut, actualSize, zoomToFit, set(CGFloat)
+    }
+    var id = UUID()
+    var action: Action
+}
+
 /// Which edge(s) a resize handle moves: -1 = min side, 1 = max side, 0 = unchanged.
 struct Handle: Equatable {
     var hx: Int, hy: Int
@@ -115,6 +124,9 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
         return s
     }
     var showRulers = false { didSet { needsDisplay = true; placeRulerMarks() } }
+    var showGrid = true { didSet { if showGrid != oldValue { needsDisplay = true } } }
+    var onZoomChange: ((CGFloat) -> Void)?
+    var handledZoom: UUID?
     /// Seconds into the page's animation while previewing it; nil while editing. A preview draws that frame and
     /// takes no edits, since shapes are not where the frame shows them.
     var playhead: Double? {
@@ -270,6 +282,9 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
                           zoom: Double(zoom), ink: canvasInk)
             ctx.restoreGState()
             return
+        }
+        if showGrid {
+            drawDotGrid(ctx, in: visible)
         }
         // The label being edited is drawn by the editor instead, so the old text does not show through.
         var drawn = model
@@ -481,13 +496,55 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
             drawHint("Posing at \(t.formatted(.number.precision(.fractionLength(1))))s   ·   changes become keyframes")
         }
 
-        if zoom != 1 {
-            let label = "\(Int((zoom * 100).rounded()))%" as NSString
-            let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
-                                                        .foregroundColor: NSColor.secondaryLabelColor]
-            let size = label.size(withAttributes: attrs)
-            label.draw(at: CGPoint(x: bounds.maxX - size.width - 12, y: bounds.maxY - size.height - 8), withAttributes: attrs)
+        if model.elements.isEmpty && playhead == nil && editingID == nil && !showsSymbol {
+            drawEmptyCanvasHint()
         }
+    }
+
+    /// Subtle spatial dot grid in model coordinates; automatically doubles spacing when zoomed out.
+    private func drawDotGrid(_ ctx: CGContext, in visible: CGRect) {
+        let baseStep = max(4.0, UserDefaults.standard.object(forKey: Pref.gridSize) as? Double ?? Pref.gridSizeDefault)
+        var step = CGFloat(baseStep)
+        while step * zoom < 14 { step *= 2 }
+        let startX = floor(visible.minX / step) * step
+        let startY = floor(visible.minY / step) * step
+        let endX = visible.maxX
+        let endY = visible.maxY
+        let dotRadius = 0.85 / zoom
+        let dotDiameter = dotRadius * 2
+        let alpha: CGFloat = isDark ? 0.12 : 0.16
+        ctx.setFillColor(nsColor(canvasInk).withAlphaComponent(alpha).cgColor)
+        var y = startY
+        while y <= endY {
+            var x = startX
+            while x <= endX {
+                ctx.fillEllipse(in: CGRect(x: x - dotRadius, y: y - dotRadius, width: dotDiameter, height: dotDiameter))
+                x += step
+            }
+            y += step
+        }
+    }
+
+    /// Quiet, non-blocking orientation cue on a brand-new empty canvas.
+    private func drawEmptyCanvasHint() {
+        let title = "Start drawing" as NSString
+        let subtitle = "Press R for rectangle  ·  T for text  ·  C for connector  ·  ⌘K for commands" as NSString
+        let titleColor = nsColor(canvasInk).withAlphaComponent(isDark ? 0.28 : 0.30)
+        let subColor = nsColor(canvasInk).withAlphaComponent(isDark ? 0.20 : 0.24)
+        let titleAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 15, weight: .medium),
+            .foregroundColor: titleColor,
+        ]
+        let subAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 12, weight: .regular),
+            .foregroundColor: subColor,
+        ]
+        let tSize = title.size(withAttributes: titleAttrs)
+        let sSize = subtitle.size(withAttributes: subAttrs)
+        let area = canvasArea
+        let centerY = area.midY - (tSize.height + sSize.height + 6) / 2
+        title.draw(at: CGPoint(x: area.midX - tSize.width / 2, y: centerY), withAttributes: titleAttrs)
+        subtitle.draw(at: CGPoint(x: area.midX - sSize.width / 2, y: centerY + tSize.height + 6), withAttributes: subAttrs)
     }
 
     /// A pill of text at the top middle of the view.
@@ -958,6 +1015,7 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
     private func viewportChanged() {
         needsDisplay = true
         layoutEditor()
+        onZoomChange?(zoom)
     }
 
     /// Where an element's text is edited, matching where the renderer draws it: a connector's label at the
@@ -1029,6 +1087,11 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
     @objc func zoomIn(_ sender: Any?) { zoom(by: 1.25, at: CGPoint(x: bounds.midX, y: bounds.midY)) }
     @objc func zoomOut(_ sender: Any?) { zoom(by: 0.8, at: CGPoint(x: bounds.midX, y: bounds.midY)) }
     @objc func zoomActualSize(_ sender: Any?) { stopJumpAnimation(); zoom = 1; pan = .zero }
+    func setZoom(_ target: CGFloat) {
+        let clamped = min(max(target, zoomRange.lowerBound), zoomRange.upperBound)
+        guard clamped != zoom else { return }
+        zoom(by: clamped / zoom, at: CGPoint(x: bounds.midX, y: bounds.midY))
+    }
 
     @objc func delete(_ sender: Any?) { deleteSelection() }
 
@@ -2371,7 +2434,10 @@ struct CanvasView: NSViewRepresentable {
     var activeLayerID: UUID?
     @Binding var placeRequest: PlaceRequest?
     var showRulers = false
+    var showGrid = true
     @Binding var jumpRequest: JumpRequest?
+    @Binding var zoomRequest: ZoomRequest?
+    var onZoomChange: (CGFloat) -> Void = { _ in }
     /// Where the drawing is saved, for links to other drawings.
     var fileURL: URL?
     var playhead: Double?
@@ -2390,6 +2456,7 @@ struct CanvasView: NSViewRepresentable {
         v.clipsToBounds = true
         v.onToolChange = { t in DispatchQueue.main.async { tool = t } }
         v.onSelectionChange = { sel in DispatchQueue.main.async { selection = sel } }
+        v.onZoomChange = { z in DispatchQueue.main.async { onZoomChange(z) } }
         v.onShowPage = { [document, weak v] page in
             guard document.file.index(of: page) != nil else { return }
             document.currentPageID = page
@@ -2443,6 +2510,7 @@ struct CanvasView: NSViewRepresentable {
         v.routing = routing
         v.activeLayerID = activeLayerID
         v.showRulers = showRulers
+        v.showGrid = showGrid
         v.onExitPreview = onExitPreview
         v.editorActions = editorActions
         v.onCameraEdit = pose.map { t in
@@ -2472,6 +2540,19 @@ struct CanvasView: NSViewRepresentable {
             DispatchQueue.main.async {
                 v.jump(to: req.target)
                 if jumpRequest == req { jumpRequest = nil }
+            }
+        }
+        if let req = zoomRequest, v.handledZoom != req.id {
+            v.handledZoom = req.id
+            DispatchQueue.main.async {
+                switch req.action {
+                case .zoomIn: v.zoomIn(nil)
+                case .zoomOut: v.zoomOut(nil)
+                case .actualSize: v.zoomActualSize(nil)
+                case .zoomToFit: v.zoomToFit(nil)
+                case .set(let level): v.setZoom(level)
+                }
+                if zoomRequest == req { zoomRequest = nil }
             }
         }
     }
