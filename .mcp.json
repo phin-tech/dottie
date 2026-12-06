@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "dottie": {
+      "type": "stdio",
+      "command": "${CLAUDE_PROJECT_DIR:-.}/.build/debug/dottie-mcp",
+      "args": [],
+      "env": {}
+    }
+  }
+}
