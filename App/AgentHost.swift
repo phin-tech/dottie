@@ -36,7 +36,7 @@ extension AgentHost {
                 ),
             ],
             defaultModeID: "build",
-            toolNamePrefixesToStrip: ["mcp__dottie__"],
+            toolNamePrefixesToStrip: ["mcp__dottie__", "Run mcp_dottie_", "mcp_dottie_"],
             showThoughts: false
         )
         return AgentHost(configuration: config)
