@@ -642,7 +642,8 @@ def notes():
              "Arrows → and ← ✓ done… “quoted” — dash",
              "3. three\n4. four\n\n   continued",
              "> # Quoted heading\n> - item\n> \n> ```\n> code\n> ```",
-             "Setext\n======\nbody\n\nSub\n---", "Line one  \nhard break\\\nback\\slash \\*not em\\*", "`` a ` b ``"]
+             "Setext\n======\nbody\n\nSub\n---", "Line one  \nhard break\\\nback\\slash \\*not em\\*", "`` a ` b ``",
+             "```swift\n// greet\nfunc hi(n: Int) {\n  let s = \"ok\"\n  return 42\n}\n```\n```json\n{\"key\": 1}\n```"]
     for i, t in enumerate(texts):
         for big in (True, False):
             fs = 16 if big else 13

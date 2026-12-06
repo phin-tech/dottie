@@ -182,6 +182,9 @@ extension Exporter {
                 if traits.contains(.traitBold) { a += " font-weight=\"bold\"" }
                 if traits.contains(.traitItalic) { a += " font-style=\"italic\"" }
                 if attrs[kCTUnderlineStyleAttributeName as String] != nil { a += " text-decoration=\"underline\"" }
+                if let hex = attrs[Note.syntaxColorAttribute] as? String {
+                    a += " fill=\"\(hex)\""
+                }
                 if let c = attrs[kCTForegroundColorAttributeName as String], CFGetTypeID(c as CFTypeRef) == CGColor.typeID,
                    (c as! CGColor).alpha < 1 {
                     a += " fill-opacity=\"\(num(Double((c as! CGColor).alpha)))\""

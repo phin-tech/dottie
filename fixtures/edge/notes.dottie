@@ -1738,6 +1738,68 @@
           "width": 230,
           "x": 1500,
           "y": 2100
+        },
+        {
+          "height": 280,
+          "id": "0000010C-0000-4000-8000-00000000010C",
+          "kind": "note",
+          "layerID": "000000D3-0000-4000-8000-0000000000D3",
+          "seed": 3477200147,
+          "style": {
+            "bowing": 1,
+            "dash": "solid",
+            "fill": {
+              "a": 1,
+              "b": 0.52,
+              "g": 0.91,
+              "r": 1
+            },
+            "fillStyle": "solid",
+            "fontSize": 16,
+            "roughness": 1,
+            "stroke": {
+              "a": 1,
+              "b": 0.13,
+              "g": 0.12,
+              "r": 0.12
+            },
+            "strokeWidth": 1
+          },
+          "text": "```swift\n// greet\nfunc hi(n: Int) {\n  let s = \"ok\"\n  return 42\n}\n```\n```json\n{\"key\": 1}\n```",
+          "width": 230,
+          "x": 0,
+          "y": 1200
+        },
+        {
+          "height": 280,
+          "id": "0000010D-0000-4000-8000-00000000010D",
+          "kind": "note",
+          "layerID": "000000D3-0000-4000-8000-0000000000D3",
+          "seed": 710571819,
+          "style": {
+            "bowing": 1,
+            "dash": "solid",
+            "fill": {
+              "a": 1,
+              "b": 0.52,
+              "g": 0.91,
+              "r": 1
+            },
+            "fillStyle": "solid",
+            "fontSize": 13,
+            "roughness": 0,
+            "stroke": {
+              "a": 1,
+              "b": 0.13,
+              "g": 0.12,
+              "r": 0.12
+            },
+            "strokeWidth": 1
+          },
+          "text": "```swift\n// greet\nfunc hi(n: Int) {\n  let s = \"ok\"\n  return 42\n}\n```\n```json\n{\"key\": 1}\n```",
+          "width": 230,
+          "x": 0,
+          "y": 2400
         }
       ],
       "id": "000000D2-0000-4000-8000-0000000000D2",

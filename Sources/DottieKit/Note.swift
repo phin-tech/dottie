@@ -57,6 +57,8 @@ public enum Note {
     static let tableRuleAttribute = NSAttributedString.Key("DottieTableRule")
     /// Marks a task item's checkbox; the value is the 1-based source line of its `[ ]` or `[x]`.
     static let checkboxAttribute = NSAttributedString.Key("DottieCheckbox")
+    /// Marks a syntax-highlighted code token's CSS hex color (e.g. `"#7c3aed"`), for SVG export parity.
+    static let syntaxColorAttribute = NSAttributedString.Key("DottieSyntaxColor")
     private static let fontKey = NSAttributedString.Key(kCTFontAttributeName as String)
     private static let colorKey = NSAttributedString.Key(kCTForegroundColorAttributeName as String)
     private static let paragraphKey = NSAttributedString.Key(kCTParagraphStyleAttributeName as String)
@@ -190,8 +192,9 @@ public enum Note {
                 for child in q.children { block(child, ctx) }
             case let code as CodeBlock:
                 let body = code.code.hasSuffix("\n") ? String(code.code.dropLast()) : code.code
-                let s = NSMutableAttributedString(string: body.isEmpty ? " " : body.replacingOccurrences(of: "\n", with: lineSeparator),
-                                                  attributes: [fontKey: font(fontSize * 0.85, mono: true), colorKey: base.color])
+                let lang = code.language?.trimmingCharacters(in: .whitespaces).split(whereSeparator: \.isWhitespace).first.map(String.init)
+                let codeFont = font(fontSize * 0.85, mono: true)
+                let s = Note.highlightedCode(body, language: lang, font: codeFont, baseColor: base.color)
                 ctx.indent += fontSize * 0.5
                 text(s, ctx, spacing: spacing(gap))
             case is ThematicBreak:
@@ -328,6 +331,167 @@ public enum Note {
         var b = Builder(fontSize: fontSize, family: font, color: color, faded: color.copy(alpha: color.alpha * 0.7) ?? color, width: width)
         b.block(Document(parsing: source), Context())
         return b.out
+    }
+
+    // MARK: Code Syntax Highlighting
+
+    enum CodeTokenKind {
+        case plain, keyword, type, string, number, comment, key
+    }
+
+    private static let codeKeywords: Set<String> = [
+        "func", "let", "var", "const", "struct", "class", "enum", "protocol", "extension", "actor",
+        "import", "export", "from", "return", "if", "else", "elif", "switch", "case", "default",
+        "for", "while", "guard", "async", "await", "try", "catch", "throw", "throws",
+        "private", "public", "internal", "static", "final", "override", "init", "self", "Self",
+        "nil", "true", "false", "in", "where", "function", "interface", "type", "new", "null", "undefined",
+        "def", "lambda", "with", "as", "pass", "yield", "None", "True", "False", "and", "or", "not",
+        "fn", "pub", "mut", "impl", "match", "use", "mod", "trait", "package", "go", "defer", "chan", "select",
+        "SELECT", "FROM", "WHERE", "INSERT", "INTO", "UPDATE", "DELETE", "CREATE", "TABLE",
+        "JOIN", "LEFT", "RIGHT", "INNER", "ON", "GROUP", "BY", "ORDER", "LIMIT", "AS", "AND", "OR",
+    ]
+
+    private static let hashCommentLangs: Set<String> = [
+        "python", "py", "bash", "sh", "zsh", "shell", "yaml", "yml", "ruby", "rb", "toml", "perl", "r", "dockerfile", "makefile",
+    ]
+
+    private static let dashCommentLangs: Set<String> = [
+        "sql", "lua", "haskell", "hs", "elm",
+    ]
+
+    private static let plainCodeLangs: Set<String> = ["", "text", "txt", "plain", "plaintext"]
+
+    /// Whether `color` is dark ink (drawn on a light note card), matching `web/src/note.ts`.
+    private static func isDarkInk(_ color: CGColor) -> Bool {
+        let comps = color.components ?? [0, 0, 0, 1]
+        let r: Double, g: Double, b: Double
+        if comps.count >= 3 {
+            r = Double(comps[0]); g = Double(comps[1]); b = Double(comps[2])
+        } else {
+            r = Double(comps[0]); g = r; b = r
+        }
+        return (0.299 * r + 0.587 * g + 0.114 * b) < 0.5
+    }
+
+    private static func tokenColorHex(_ kind: CodeTokenKind, darkInk: Bool) -> String? {
+        switch kind {
+        case .plain: return nil
+        case .keyword: return darkInk ? "#7c3aed" : "#c4b5fd"
+        case .type: return darkInk ? "#0f766e" : "#5eead4"
+        case .string: return darkInk ? "#b45309" : "#fcd34d"
+        case .number: return darkInk ? "#1d4ed8" : "#93c5fd"
+        case .comment: return darkInk ? "#6b7280" : "#9ca3af"
+        case .key: return darkInk ? "#4338ca" : "#a5b4fc"
+        }
+    }
+
+    private static func cgColor(hex: String, alpha: CGFloat) -> CGColor {
+        let h = hex.dropFirst()
+        let v = UInt32(h, radix: 16) ?? 0
+        let r = CGFloat((v >> 16) & 0xFF) / 255
+        let g = CGFloat((v >> 8) & 0xFF) / 255
+        let b = CGFloat(v & 0xFF) / 255
+        return CGColor(srgbRed: r, green: g, blue: b, alpha: alpha)
+    }
+
+    /// Tokenizes a fenced code block into `(text, kind)` runs with `\n` replaced by `lineSeparator`.
+    static func tokenizeCode(_ body: String, language: String?) -> [(String, CodeTokenKind)] {
+        if body.isEmpty { return [(" ", .plain)] }
+        let lang = (language ?? "").lowercased()
+        if plainCodeLangs.contains(lang) {
+            return [(body.replacingOccurrences(of: "\n", with: lineSeparator), .plain)]
+        }
+
+        let isJSON = lang == "json" || lang == "jsonc"
+        let isHash = hashCommentLangs.contains(lang)
+        let isDash = dashCommentLangs.contains(lang)
+
+        var runs: [(String, CodeTokenKind)] = []
+        func push(_ text: String, _ kind: CodeTokenKind) {
+            guard !text.isEmpty else { return }
+            if let last = runs.last, last.1 == kind {
+                runs[runs.count - 1].0 += text
+            } else {
+                runs.append((text, kind))
+            }
+        }
+
+        let lines = body.components(separatedBy: "\n")
+        for (lineIdx, line) in lines.enumerated() {
+            if lineIdx > 0 { push(lineSeparator, .plain) }
+            let chars = Array(line.utf16)
+            var i = 0
+            while i < chars.count {
+                let c = chars[i]
+                // Line comments: //, #, --
+                if (c == 47 && i + 1 < chars.count && chars[i + 1] == 47)
+                    || (isHash && c == 35)
+                    || (isDash && c == 45 && i + 1 < chars.count && chars[i + 1] == 45) {
+                    push(String(decoding: chars[i..<chars.count], as: UTF16.self), .comment)
+                    break
+                }
+                // Strings: "...", '...', `...`
+                if c == 34 || c == 39 || c == 96 {
+                    let quote = c
+                    let start = i
+                    i += 1
+                    while i < chars.count {
+                        if chars[i] == 92 { i = min(chars.count, i + 2); continue }
+                        if chars[i] == quote { i += 1; break }
+                        i += 1
+                    }
+                    var j = i
+                    while j < chars.count && (chars[j] == 32 || chars[j] == 9) { j += 1 }
+                    let kind: CodeTokenKind = (isJSON && j < chars.count && chars[j] == 58) ? .key : .string
+                    push(String(decoding: chars[start..<i], as: UTF16.self), kind)
+                    continue
+                }
+                // Numbers
+                if c >= 48 && c <= 57 {
+                    let start = i
+                    while i < chars.count && ((chars[i] >= 48 && chars[i] <= 57) || chars[i] == 46) { i += 1 }
+                    push(String(decoding: chars[start..<i], as: UTF16.self), .number)
+                    continue
+                }
+                // Identifiers / Keywords / Types / Attributes
+                if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 64 {
+                    let start = i
+                    i += 1
+                    while i < chars.count && ((chars[i] >= 65 && chars[i] <= 90) || (chars[i] >= 97 && chars[i] <= 122)
+                                              || (chars[i] >= 48 && chars[i] <= 57) || chars[i] == 95) {
+                        i += 1
+                    }
+                    let word = String(decoding: chars[start..<i], as: UTF16.self)
+                    if word.hasPrefix("@") || codeKeywords.contains(word) {
+                        push(word, .keyword)
+                    } else if chars[start] >= 65 && chars[start] <= 90 && (i - start) > 1 {
+                        push(word, .type)
+                    } else {
+                        push(word, .plain)
+                    }
+                    continue
+                }
+                // Other characters (operators, punctuation, whitespace)
+                let start = i
+                i += 1
+                push(String(decoding: chars[start..<i], as: UTF16.self), .plain)
+            }
+        }
+        return runs
+    }
+
+    private static func highlightedCode(_ body: String, language: String?, font: CTFont, baseColor: CGColor) -> NSMutableAttributedString {
+        let darkInk = isDarkInk(baseColor)
+        let out = NSMutableAttributedString()
+        for (text, kind) in tokenizeCode(body, language: language) {
+            var attrs: [NSAttributedString.Key: Any] = [fontKey: font, colorKey: baseColor]
+            if let hex = tokenColorHex(kind, darkInk: darkInk) {
+                attrs[colorKey] = cgColor(hex: hex, alpha: baseColor.alpha)
+                attrs[syntaxColorAttribute] = hex
+            }
+            out.append(NSAttributedString(string: text, attributes: attrs))
+        }
+        return out
     }
 
     // MARK: Layout

@@ -28,13 +28,13 @@ type Block =
   | { kind: "paragraph"; inline: Inline[] }
   | { kind: "list"; ordered: number | null; items: { checkbox: boolean | null; children: Block[] }[] }
   | { kind: "quote"; children: Block[] }
-  | { kind: "code"; text: string }
+  | { kind: "code"; text: string; language?: string }
   | { kind: "rule" }
   | { kind: "table"; align: (string | null)[]; head: Inline[][]; rows: Inline[][][] };
 
 const reHeading = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
 const reRule = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
-const reFence = /^ {0,3}(`{3,}|~{3,})/;
+const reFence = /^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`~]*)/;
 const reItem = /^( *)([-*+]|\d{1,9}[.)])([ \t]+|$)(.*)$/;
 const reQuote = /^ {0,3}> ?(.*)$/;
 const reTableSep = /^ *\|? *:?-+:? *(\| *:?-+:? *)*\|? *$/;
@@ -62,11 +62,12 @@ function blocks(lines: string[]): Block[] {
     if (fence) {
       flush();
       const close = new RegExp(`^ {0,3}${fence[1][0] === "`" ? "`" : "~"}{${fence[1].length},}[ \\t]*$`);
+      const language = fence[2] || undefined;
       const body: string[] = [];
       i++;
       while (i < lines.length && !close.test(lines[i])) body.push(lines[i++]);
       i++;
-      out.push({ kind: "code", text: body.join("\n") });
+      out.push({ kind: "code", text: body.join("\n"), language });
       continue;
     }
     const h = reHeading.exec(line);
@@ -215,9 +216,127 @@ function underlineBareURLs(runs: Inline[]): Inline[] {
   });
 }
 
+// MARK: Code Syntax Highlighting
+
+type CodeTokenKind = "plain" | "keyword" | "type" | "string" | "number" | "comment" | "key";
+
+const CODE_KEYWORDS = new Set([
+  "func", "let", "var", "const", "struct", "class", "enum", "protocol", "extension", "actor",
+  "import", "export", "from", "return", "if", "else", "elif", "switch", "case", "default",
+  "for", "while", "guard", "async", "await", "try", "catch", "throw", "throws",
+  "private", "public", "internal", "static", "final", "override", "init", "self", "Self",
+  "nil", "true", "false", "in", "where", "function", "interface", "type", "new", "null", "undefined",
+  "def", "lambda", "with", "as", "pass", "yield", "None", "True", "False", "and", "or", "not",
+  "fn", "pub", "mut", "impl", "match", "use", "mod", "trait", "package", "go", "defer", "chan", "select",
+  "SELECT", "FROM", "WHERE", "INSERT", "INTO", "UPDATE", "DELETE", "CREATE", "TABLE",
+  "JOIN", "LEFT", "RIGHT", "INNER", "ON", "GROUP", "BY", "ORDER", "LIMIT", "AS", "AND", "OR",
+]);
+
+const HASH_COMMENT_LANGS = new Set([
+  "python", "py", "bash", "sh", "zsh", "shell", "yaml", "yml", "ruby", "rb", "toml", "perl", "r", "dockerfile", "makefile",
+]);
+
+const DASH_COMMENT_LANGS = new Set(["sql", "lua", "haskell", "hs", "elm"]);
+
+const PLAIN_CODE_LANGS = new Set(["", "text", "txt", "plain", "plaintext"]);
+
+function tokenColorHex(kind: CodeTokenKind, darkInk: boolean): string | undefined {
+  switch (kind) {
+    case "plain": return undefined;
+    case "keyword": return darkInk ? "#7c3aed" : "#c4b5fd";
+    case "type": return darkInk ? "#0f766e" : "#5eead4";
+    case "string": return darkInk ? "#b45309" : "#fcd34d";
+    case "number": return darkInk ? "#1d4ed8" : "#93c5fd";
+    case "comment": return darkInk ? "#6b7280" : "#9ca3af";
+    case "key": return darkInk ? "#4338ca" : "#a5b4fc";
+  }
+}
+
+function tokenizeCode(body: string, language?: string): [string, CodeTokenKind][] {
+  if (body === "") return [[" ", "plain"]];
+  const lang = (language ?? "").toLowerCase();
+  if (PLAIN_CODE_LANGS.has(lang)) return [[body.replace(/\n/g, SEP), "plain"]];
+
+  const isJSON = lang === "json" || lang === "jsonc";
+  const isHash = HASH_COMMENT_LANGS.has(lang);
+  const isDash = DASH_COMMENT_LANGS.has(lang);
+
+  const runs: [string, CodeTokenKind][] = [];
+  const push = (text: string, kind: CodeTokenKind) => {
+    if (!text) return;
+    if (runs.length > 0 && runs[runs.length - 1][1] === kind) {
+      runs[runs.length - 1][0] += text;
+    } else {
+      runs.push([text, kind]);
+    }
+  };
+
+  const lines = body.split("\n");
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    if (lineIdx > 0) push(SEP, "plain");
+    const line = lines[lineIdx];
+    let i = 0;
+    while (i < line.length) {
+      const c = line.charCodeAt(i);
+      // Line comments: //, #, --
+      if ((c === 47 && i + 1 < line.length && line.charCodeAt(i + 1) === 47)
+        || (isHash && c === 35)
+        || (isDash && c === 45 && i + 1 < line.length && line.charCodeAt(i + 1) === 45)) {
+        push(line.slice(i), "comment");
+        break;
+      }
+      // Strings: "...", '...', `...`
+      if (c === 34 || c === 39 || c === 96) {
+        const quote = c;
+        const start = i;
+        i++;
+        while (i < line.length) {
+          if (line.charCodeAt(i) === 92) { i = Math.min(line.length, i + 2); continue; }
+          if (line.charCodeAt(i) === quote) { i++; break; }
+          i++;
+        }
+        let j = i;
+        while (j < line.length && (line.charCodeAt(j) === 32 || line.charCodeAt(j) === 9)) j++;
+        const kind: CodeTokenKind = isJSON && j < line.length && line.charCodeAt(j) === 58 ? "key" : "string";
+        push(line.slice(start, i), kind);
+        continue;
+      }
+      // Numbers
+      if (c >= 48 && c <= 57) {
+        const start = i;
+        while (i < line.length && ((line.charCodeAt(i) >= 48 && line.charCodeAt(i) <= 57) || line.charCodeAt(i) === 46)) i++;
+        push(line.slice(start, i), "number");
+        continue;
+      }
+      // Identifiers / Keywords / Types / Attributes
+      if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 64) {
+        const start = i;
+        i++;
+        while (i < line.length) {
+          const ch = line.charCodeAt(i);
+          if ((ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch === 95) i++;
+          else break;
+        }
+        const word = line.slice(start, i);
+        if (word.startsWith("@") || CODE_KEYWORDS.has(word)) {
+          push(word, "keyword");
+        } else if (c >= 65 && c <= 90 && (i - start) > 1) {
+          push(word, "type");
+        } else {
+          push(word, "plain");
+        }
+        continue;
+      }
+      push(line[i], "plain");
+      i++;
+    }
+  }
+  return runs;
+}
+
 // MARK: Layout
 
-interface Run { text: string; size: number; bold: boolean; italic: boolean; mono: boolean; strike: boolean; underline: boolean; alpha: number }
+interface Run { text: string; size: number; bold: boolean; italic: boolean; mono: boolean; strike: boolean; underline: boolean; alpha: number; color?: string }
 
 interface Tab { align: "left" | "center" | "right"; x: number }
 
@@ -268,7 +387,10 @@ class Builder {
   readonly fontSize: number;
   readonly width: number;
   readonly fam: FamilyMetrics;
-  constructor(fontSize: number, width: number, fam: FamilyMetrics) { this.fontSize = fontSize; this.width = width; this.fam = fam; }
+  readonly darkInk: boolean;
+  constructor(fontSize: number, width: number, fam: FamilyMetrics, darkInk: boolean) {
+    this.fontSize = fontSize; this.width = width; this.fam = fam; this.darkInk = darkInk;
+  }
   get gap(): number { return this.fontSize * 0.5; }
   spacing(normal: number): number { return this.paras.length === 0 ? 0 : (this.nextSpacing ?? normal); }
 
@@ -331,9 +453,11 @@ class Builder {
         break;
       }
       case "code": {
-        const body = b.text === "" ? " " : b.text.replace(/\n/g, SEP);
-        const run: Run = { text: body, size: this.fontSize * 0.85, bold: false, italic: false, mono: true, strike: false, underline: false, alpha };
-        this.text([run], { ...ctx, indent: ctx.indent + this.fontSize * 0.5 }, this.spacing(this.gap));
+        const runs: Run[] = tokenizeCode(b.text, b.language).map(([text, kind]) => ({
+          text, size: this.fontSize * 0.85, bold: false, italic: false, mono: true, strike: false, underline: false, alpha,
+          color: tokenColorHex(kind, this.darkInk),
+        }));
+        this.text(runs, { ...ctx, indent: ctx.indent + this.fontSize * 0.5 }, this.spacing(this.gap));
         break;
       }
       case "rule": {
@@ -519,9 +643,10 @@ function computeNoteMarkup(source: string, e: Element): string {
   const rect = textRect({ x: e.x, y: e.y, width: e.width, height: e.height });
   if (!(rect.width > 1 && rect.height > 1)) return "";
   const fam = familyMetrics(e.style.font);
-  const layoutKey = JSON.stringify([...[rect.width, rect.height, e.style.fontSize].map(String), e.style.font ?? "", source]);
+  const darkInk = (0.299 * e.style.stroke.r + 0.587 * e.style.stroke.g + 0.114 * e.style.stroke.b) < 0.5;
+  const layoutKey = JSON.stringify([...[rect.width, rect.height, e.style.fontSize].map(String), e.style.font ?? "", darkInk ? "1" : "0", source]);
   const lines = layouts.get(layoutKey, () => {
-    const b = new Builder(e.style.fontSize, rect.width, fam);
+    const b = new Builder(e.style.fontSize, rect.width, fam, darkInk);
     for (const block of parseBlocks(source)) b.block(block, { indent: 0, marker: null, quote: null, listDepth: 0 });
     return layoutLines(b.paras, rect.width, rect.height, e.style.fontSize, fam);
   });
@@ -555,6 +680,7 @@ function computeNoteMarkup(source: string, e: Element): string {
         if (r.mono ? r.bold : face === "bold" || face === "boldItalic") a += ` font-weight="bold"`;
         if (r.mono ? r.italic : face === "italic" || face === "boldItalic") a += ` font-style="italic"`;
         if (r.underline) a += ` text-decoration="underline"`;
+        if (r.color) a += ` fill="${r.color}"`;
         if (r.alpha < 1) a += ` fill-opacity="${fmt(r.alpha * e.style.stroke.a)}"`;
         spans += `<tspan x="${fmt(rect.x + gs[i].x)}" ${a}>${escapeXML(shown)}</tspan>`;
       }
@@ -581,5 +707,5 @@ function fontOf(ch: string, fam: FamilyMetrics): string {
 
 function sameStyle(a: Run, b: Run): boolean {
   return a === b || (a.size === b.size && a.bold === b.bold && a.italic === b.italic && a.mono === b.mono
-    && a.strike === b.strike && a.underline === b.underline && a.alpha === b.alpha);
+    && a.strike === b.strike && a.underline === b.underline && a.alpha === b.alpha && a.color === b.color);
 }

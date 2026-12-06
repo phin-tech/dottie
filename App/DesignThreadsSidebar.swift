@@ -1,5 +1,6 @@
 import SwiftUI
 import DottieKit
+import TypecaseAgentKit
 
 /// Right-side drawer in Design mode with three tabs:
 /// - **Agent**: live chat with the user's installed coding agent harness (Claude Code, Pi, OpenCode, etc.).
@@ -62,6 +63,15 @@ struct DesignThreadsSidebar: View {
                                 }
                                 Text(t.rawValue)
                                     .font(.caption.weight(selected ? .semibold : .medium))
+                                if t == .agent && !agentHost.queuedPrompts.isEmpty {
+                                    Text("+\(agentHost.queuedPrompts.count)")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .monospacedDigit()
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 0.5)
+                                        .background(selected ? Color.white.opacity(0.24) : Color.accentColor.opacity(0.18), in: Capsule())
+                                        .foregroundStyle(selected ? .white : Color.accentColor)
+                                }
                                 if t == .threads && !design.agentQuestions.isEmpty {
                                     Text("\(design.agentQuestions.count)")
                                         .font(.system(size: 9, weight: .bold))

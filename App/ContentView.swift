@@ -1,5 +1,6 @@
 import SwiftUI
 import DottieKit
+import TypecaseAgentKit
 import UniformTypeIdentifiers
 
 struct ContentView: View {
@@ -19,7 +20,7 @@ struct ContentView: View {
     @State private var savedShowInspector = true
     @State private var savedShowLibrary = false
     @StateObject private var designState = DesignModeState()
-    @StateObject private var agentHost = AgentHost()
+    @StateObject private var agentHost = AgentHost.dottie()
     @State private var viewportPan: CGPoint = .zero
     @State private var viewportZoom: CGFloat = 1
     @State private var designPopoverSize: CGSize = DesignThreadPopover.compactSize
@@ -421,10 +422,19 @@ struct ContentView: View {
         .onAppear {
             designState.bind(fileURL: fileURL)
             designState.syncBreadcrumb(for: document.currentPageID, in: document.file)
-            designState.onDispatchToLocalAgent = { [agentHost] prompt in
-                guard agentHost.isSessionStarted, !agentHost.isAnswering else { return false }
-                agentHost.send(prompt, fileURL: fileURL, currentPageName: document.page.name, selectedSummary: selectionSummary)
-                return true
+            agentHost.systemPromptProvider = { AgentHost.dottieSystemPrompt(fileURL: fileURL) }
+            designState.onDispatchToLocalAgent = { [agentHost] prompt, label in
+                guard agentHost.isSessionStarted else { return nil }
+                let name = agentHost.selectedHarness?.label ?? "Agent"
+                let ctx = AgentHost.dottieContextPrefix(pageName: document.page.name, selectedSummary: selectionSummary)
+                switch agentHost.send(prompt, label: label, contextPrefix: ctx) {
+                case .sent:
+                    return "Sent to \(name)"
+                case .queued(let pos):
+                    return "Queued #\(pos) for \(name) · runs next"
+                case .unavailable:
+                    return nil
+                }
             }
             LiveRegistry.shared.markFront(document, undoManager: undoManager,
                                           threadHandler: liveThreadHandler, onAgentEdit: liveAgentEditHandler)

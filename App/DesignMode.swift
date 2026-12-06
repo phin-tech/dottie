@@ -83,8 +83,9 @@ final class DesignModeState: ObservableObject {
     @Published private(set) var activity: [DesignActivityItem] = []
     /// Floating notification toast on the canvas for incoming agent questions, replies, and edits.
     @Published var activeNotification: DesignNotification?
-    /// Optional hook to dispatch submitted comments directly to Dottie's in-app `AgentHost` when active.
-    var onDispatchToLocalAgent: ((String) -> Bool)?
+    /// Optional hook to dispatch (or queue) submitted comments to Dottie's in-app `AgentHost`.
+    /// Returns a user-facing delivery/queue status string if handled, or `nil` if no in-app agent is active.
+    var onDispatchToLocalAgent: ((_ prompt: String, _ label: String) -> String?)?
 
     var isSending: Bool { !sendingThreadIDs.isEmpty }
 
@@ -202,8 +203,11 @@ final class DesignModeState: ObservableObject {
         draftPageID = nil
         activeThreadID = thread.id
         if submitImmediately {
-            let sentLocal = !agentListening && (onDispatchToLocalAgent?(promptText(fileURL: nil, count: 1)) ?? false)
-            let msg = agentListening ? "Sent to agent" : (sentLocal ? "Sent to in-app agent" : "Queued for agent")
+            let label = shortLabel(for: trimmed)
+            let localStatus = !agentListening ? onDispatchToLocalAgent?(singleThreadPrompt(thread, fileURL: nil), label) : nil
+            let msg = agentListening
+                ? "Sent to terminal agent"
+                : (localStatus ?? "Queued (\(openThreads.count) open) · open Agent tab or paste in terminal")
             beginSending([thread.id], deliveredMessage: msg)
         }
         return thread
@@ -217,8 +221,13 @@ final class DesignModeState: ObservableObject {
         apply(.setStatus(threadID: threadID, status: .open, at: now))
         if submitImmediately {
             apply(.markSubmitted(threadIDs: [threadID], at: now))
-            let sentLocal = !agentListening && (onDispatchToLocalAgent?(promptText(fileURL: nil, count: 1)) ?? false)
-            let msg = agentListening ? "Sent follow-up to agent" : (sentLocal ? "Sent follow-up to in-app agent" : "Follow-up queued for agent")
+            let thread = threads.first(where: { $0.id == threadID })
+            let label = "Reply: \(shortLabel(for: trimmed))"
+            let prompt = thread.map { singleThreadPrompt($0, fileURL: nil) } ?? promptText(fileURL: nil, count: 1)
+            let localStatus = !agentListening ? onDispatchToLocalAgent?(prompt, label) : nil
+            let msg = agentListening
+                ? "Sent follow-up to terminal agent"
+                : (localStatus ?? "Follow-up queued (\(openThreads.count) open) · open Agent tab or paste in terminal")
             beginSending([threadID], deliveredMessage: msg)
         }
     }
@@ -238,37 +247,68 @@ final class DesignModeState: ObservableObject {
     }
 
     /// Marks a single thread as submitted (waking any `wait_for_comments` MCP call). If no agent is
-    /// currently polling, dispatches to the in-app agent if running, or copies a terminal prompt.
+    /// currently polling, dispatches/queues to the in-app agent if running, or copies a terminal prompt.
     func submitThread(_ threadID: UUID, fileURL: URL?) {
-        guard threads.contains(where: { $0.id == threadID }) else { return }
+        guard let thread = threads.first(where: { $0.id == threadID }) else { return }
         apply(.markSubmitted(threadIDs: [threadID], at: Date()))
+        let body = thread.messages.last(where: { $0.author == .user })?.body ?? "Open comment"
         if agentListening {
-            beginSending([threadID], deliveredMessage: "Sent comment to agent")
-        } else if onDispatchToLocalAgent?(promptText(fileURL: fileURL, count: 1)) == true {
-            beginSending([threadID], deliveredMessage: "Sent comment to in-app agent")
+            beginSending([threadID], deliveredMessage: "Sent comment to terminal agent")
+        } else if let localStatus = onDispatchToLocalAgent?(singleThreadPrompt(thread, fileURL: fileURL), shortLabel(for: body)) {
+            beginSending([threadID], deliveredMessage: localStatus)
         } else {
             copyPromptToPasteboard(fileURL: fileURL, count: 1)
-            beginSending([threadID], deliveredMessage: "Copied prompt — paste in terminal")
+            beginSending([threadID], deliveredMessage: "Copied prompt · paste in terminal or open Agent tab")
         }
     }
 
     /// Marks all open threads as submitted (waking any `wait_for_comments` MCP call). If no agent is
-    /// currently polling, dispatches to the in-app agent if running, or copies a terminal prompt.
+    /// currently polling, dispatches/queues to the in-app agent if running, or copies a terminal prompt.
     func submitAll(fileURL: URL?) {
-        let targets = unsubmittedOpenThreads.map(\.id)
+        let targets = unsubmittedOpenThreads
         guard !targets.isEmpty else {
             showBanner("No pending comments to send")
             return
         }
-        apply(.markSubmitted(threadIDs: targets, at: Date()))
+        let targetIDs = targets.map(\.id)
+        apply(.markSubmitted(threadIDs: targetIDs, at: Date()))
         if agentListening {
-            beginSending(targets, deliveredMessage: "Sent \(targets.count) comment\(targets.count == 1 ? "" : "s") to agent")
-        } else if onDispatchToLocalAgent?(promptText(fileURL: fileURL, count: targets.count)) == true {
-            beginSending(targets, deliveredMessage: "Sent \(targets.count) comment\(targets.count == 1 ? "" : "s") to in-app agent")
+            beginSending(targetIDs, deliveredMessage: "Sent \(targets.count) comment\(targets.count == 1 ? "" : "s") to terminal agent")
+        } else if let dispatch = onDispatchToLocalAgent {
+            // Enqueue each submitted comment in chronological order so the agent addresses them one by one.
+            var lastStatus: String?
+            for t in targets.sorted(by: { $0.createdAt < $1.createdAt }) {
+                let body = t.messages.last(where: { $0.author == .user })?.body ?? "Open comment"
+                if let status = dispatch(singleThreadPrompt(t, fileURL: fileURL), shortLabel(for: body)) {
+                    lastStatus = status
+                }
+            }
+            if let lastStatus {
+                beginSending(targetIDs, deliveredMessage: lastStatus)
+            } else {
+                copyPromptToPasteboard(fileURL: fileURL, count: targets.count)
+                beginSending(targetIDs, deliveredMessage: "Copied prompt (\(targets.count) open) · paste in terminal")
+            }
         } else {
             copyPromptToPasteboard(fileURL: fileURL, count: targets.count)
-            beginSending(targets, deliveredMessage: "Copied prompt for \(targets.count) comment\(targets.count == 1 ? "" : "s")")
+            beginSending(targetIDs, deliveredMessage: "Copied prompt (\(targets.count) open) · paste in terminal")
         }
+    }
+
+    private func shortLabel(for body: String) -> String {
+        let oneLine = body
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first(where: { !$0.isEmpty }) ?? "Comment"
+        if oneLine.count <= 48 { return oneLine }
+        return String(oneLine.prefix(47)) + "…"
+    }
+
+    private func singleThreadPrompt(_ thread: DesignThread, fileURL: URL?) -> String {
+        let target = fileURL.map { "\"\($0.path)\"" } ?? "\"current\""
+        let body = thread.messages.last(where: { $0.author == .user })?.body ?? ""
+        let snippet = shortLabel(for: body)
+        return "Address open comment \(thread.id.uuidString) on \(target) in Dottie (\"\(snippet)\"): call list_comments, update the diagram live, and reply with reply_comment."
     }
 
     private func promptText(fileURL: URL?, count: Int) -> String {

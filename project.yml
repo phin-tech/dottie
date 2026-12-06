@@ -14,6 +14,8 @@ settings:
 packages:
   Dottie:
     path: .
+  TypecaseAgentKit:
+    path: ../typecase/swift/TypecaseAgentKit
   # Same pin as Package.swift, for the bundled dottie-mcp target.
   MCP:
     url: https://github.com/modelcontextprotocol/swift-sdk.git
@@ -36,6 +38,7 @@ targets:
     dependencies:
       - package: Dottie
         product: DottieKit
+      - package: TypecaseAgentKit
       - package: Sparkle
       - target: DottieCLI
         embed: true
@@ -255,6 +258,7 @@ targets:
     dependencies:
       - package: Dottie
         product: DottieKit
+      - package: TypecaseAgentKit
       - package: Sparkle
     settings:
       base:
