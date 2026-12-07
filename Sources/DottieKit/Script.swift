@@ -75,9 +75,11 @@ public enum DottieScript {
                            libraries: [StencilLibrary]? = nil, modules: [String: String] = [:],
                            modulesDirectory: URL? = DottieScript.modulesDirectory,
                            extensions: [ExtensionRuntime] = [],
+                           paramsJSON: String? = nil,
                            timeLimit: TimeInterval = defaultTimeLimit) -> ScriptResult {
         let host = Host(doc: doc, file: file, selection: selection, libraries: libraries,
-                        modules: modules, modulesDirectory: modulesDirectory, extensions: extensions)
+                        modules: modules, modulesDirectory: modulesDirectory, extensions: extensions,
+                        paramsJSON: paramsJSON)
         guard let context = JSContext() else {
             return ScriptResult(logs: [], value: nil, error: "JavaScript is unavailable", operations: 0)
         }
@@ -154,11 +156,14 @@ public enum DottieScript {
 
         /// The extensions `dottie.shape({extension, params})` can draw from.
         let extensions: [ExtensionRuntime]
+        /// JSON object string passed into `dottie.params` (empty object `{}` when omitted).
+        let paramsJSON: String?
 
         init(doc: DottieDocument, file: DottieFile?, selection: [UUID], libraries: [StencilLibrary]?,
-             modules: [String: String], modulesDirectory: URL?, extensions: [ExtensionRuntime]) {
+             modules: [String: String], modulesDirectory: URL?, extensions: [ExtensionRuntime], paramsJSON: String? = nil) {
             self.doc = doc; self.file = file; self.selection = selection; self.libraries = libraries
             self.modules = modules; self.modulesDirectory = modulesDirectory; self.extensions = extensions
+            self.paramsJSON = paramsJSON
         }
 
         func moduleSource(_ id: String) throws -> (path: String, text: String) {
@@ -743,6 +748,13 @@ public enum DottieScript {
                 let live = Set(doc.elements.map(\.id))
                 return selection.filter(live.contains).map(\.uuidString)
 
+            case "params":
+                guard let paramsJSON, let data = paramsJSON.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    return [:] as [String: Any]
+                }
+                return obj
+
             case "stencils":
                 let query = a.string("query")?.lowercased(), library = a.string("library")
                 return libs()
@@ -1267,6 +1279,7 @@ public enum DottieScript {
         packet: function (connector, t, o) { return call("packet", merge(o, { id: idOf(connector), t: t })); },
         animateBuild: function (o) { call("animateBuild", o); },
         selection: call("selection"),
+        params: call("params"),
       };
     })(this);
     """#
@@ -1362,6 +1375,7 @@ public enum DottieScript {
       dottie.get(id)                   one element
       Elements returned by any call are snapshots, not live views: after dottie.update(id, {text}) an earlier     dottie.elements() result still holds the old text. Keep ids (they never change) and call dottie.get(id) or     dottie.elements() again to see an element as it is now.
       dottie.selection                 ids selected in the app (empty when run from an agent)
+      dottie.params                    arguments passed to a custom MCP tool script ({} otherwise)
       dottie.pages()                   every page (tab) in order: {id, name, current, shapes: [{id, kind, text?, anchor?}]}; \
     the script edits only the current page
       dottie.bounds()                  {x, y, width, height} of all content

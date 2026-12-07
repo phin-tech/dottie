@@ -21,12 +21,12 @@ let server = Server(
     name: "dottie",
     version: DottieVersion.current,
     instructions: instructions,
-    capabilities: .init(resources: .init(subscribe: false, listChanged: false), tools: .init(listChanged: false))
+    capabilities: .init(resources: .init(subscribe: false, listChanged: false), tools: .init(listChanged: true))
 )
 let tools = DottieTools()
 
 await server.withMethodHandler(ListTools.self) { _ in
-    .init(tools: DottieTools.definitions)
+    await .init(tools: tools.allDefinitions())
 }
 
 let scriptAPIURI = "dottie://script-api"

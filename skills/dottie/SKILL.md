@@ -180,6 +180,23 @@ src="diagram.js"></script>` plays it where the tag is. To play `.dottie` files d
 uses `<dottie-player src="diagram.dottie">`; https://dottie.phin.tech/dottie-js/ has its attributes, events and the
 npm package.
 
+## Custom MCP tool scripts
+
+Users can expose their own publishing or diagram workflows as MCP tools in `dottie-mcp` by placing scripts in
+`~/Library/Application Support/Dottie/MCPTools` (managed in **Dottie ▸ Settings ▸ MCP ▸ Custom tool scripts**, or
+overridden with `DOTTIE_MCP_TOOLS`).
+
+- **Executable scripts** (`.sh`, `.py`, binaries, or `#!/usr/bin/env …` `.js` scripts with `chmod +x`): run as a
+  subprocess with `DOTTIE_SNAPSHOT_PATH` (a temporary `.dottie` snapshot including unsaved live edits),
+  `DOTTIE_FILE_PATH`, `DOTTIE_PAGE`, `DOTTIE_CLI` (the bundled `dottie-cli`), `DOTTIE_TOOL_NAME`,
+  `DOTTIE_ARGS_JSON`, `DOTTIE_PARAMS_JSON`, `DOTTIE_PARAM_<NAME>`, and a JSON payload on `stdin`.
+- **Dottie JS scripts** (plain `.js` files): run in JavaScriptCore against the target document (`path`/`page`) as one
+  undoable step, reading any tool arguments from `dottie.params`.
+- **Optional metadata**: declare tool name, description, timeout, and parameters using header comments (`@mcp-name`,
+  `@mcp-description`, `@mcp-kind`, `@mcp-timeout`, `@mcp-takes-document`, `@mcp-param name:type[!] [=default] desc`,
+  or a `@mcp { ... } @mcp-end` JSON block) or a `<script>.json` / `<stem>.json` sidecar file. Types: `string`,
+  `number`, `integer`, `boolean`, `array`, `object`, or `enum(a,b,c)`.
+
 ## Extensions
 
 New shapes, commands and drawing tools written in JavaScript are extensions; the `dottie-extension` skill covers

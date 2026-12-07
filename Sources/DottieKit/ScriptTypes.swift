@@ -664,6 +664,8 @@ extension DottieScript {
             get(id: Ref): Element;
             /** Ids selected in the app; empty when an agent runs the script. */
             readonly selection: string[];
+            /** Arguments passed when running as a custom MCP tool script; `{}` otherwise. */
+            readonly params: Record<string, unknown>;
             /** Every page in order. The script edits only the current one. */
             pages(): PageInfo[];
             /** The extent of all content. */

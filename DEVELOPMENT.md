@@ -356,6 +356,14 @@ on the web (`click_scene`, `click_url`, `hover_*`) and how a symbol instance pla
 tool calls edit that window (one undo step each, shown as "Agent: <tool>") instead of the file on disk. When it
 isn't running or the file isn't open, tools read and write the file.
 
+**Custom script tools.** `CustomToolRegistry` (`Sources/DottieKit/CustomTools.swift`) scans
+`~/Library/Application Support/Dottie/MCPTools` (or `DOTTIE_MCP_TOOLS`) for executable scripts and `.js` Dottie scripts,
+parsing optional `@mcp-*` header directives or `<script>.json` sidecars and honoring `disabled.json` (toggled in
+Settings ▸ MCP). `DottieTools.allDefinitions()` exposes active custom tools alongside built-in tools, refreshing on
+directory fingerprint changes; executables run via `CustomToolRunner` with `DOTTIE_SNAPSHOT_PATH`, `DOTTIE_FILE_PATH`,
+`DOTTIE_CLI`, `DOTTIE_ARGS_JSON`, `DOTTIE_PARAM_*`, and JSON on `stdin`, while `.js` tools run via `DottieScript.run`
+with arguments in `dottie.params`.
+
 It uses the official [MCP Swift SDK](https://github.com/modelcontextprotocol/swift-sdk), pinned to a `main`
 revision (in both `Package.swift` and `project.yml`) because 0.11.0 fails to compile under Swift 6.4. Move back
 to a release tag once one builds.
@@ -363,7 +371,8 @@ to a release tag once one builds.
 ## Scripting
 
 Scripts run in JavaScriptCore with one global, `dottie`, and no file or network access. They run against a copy
-and apply as one undo step only if they finish without throwing; runaway scripts stop after 10 s. The full API
+and apply as one undo step only if they finish without throwing; runaway scripts stop after 10 s. Custom MCP tool
+`.js` scripts receive their arguments on `dottie.params` (`{}` otherwise). The full API
 is `DottieScript.apiReference` (shown in the console, the `script_api` tool and the `dottie://script-api`
 resource).
 

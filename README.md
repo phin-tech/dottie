@@ -49,7 +49,7 @@ Open Dottie, then **Dottie ▸ Settings… ▸ MCP**. Under *Add to an MCP clien
 If you move Dottie to a different folder later, copy the snippet again.
 
 To teach your assistant Dottie's tools and command line, and how to write extensions, install the skills too (for
-Claude Code, Codex, Cursor and other assistants that read skills):
+Claude Code, Codex, Cursor and other assistants that read skills — also ready to copy in Settings ▸ MCP):
 
 ```sh
 npx skills add phin-tech/dottie
@@ -206,6 +206,12 @@ click for a traffic spike. Each is made by a short script in
   can't read files or use the network, and the shapes they draw are saved as ordinary paths, so a drawing opens the
   same without them. Start from [extension-template](extension-template), whose Ribbon pen is a drawing tool; its
   `dottie-extension` skill walks an assistant through writing one.
+- **Custom MCP tools.** Drop executable scripts (`.sh`, `.py`, etc. with `chmod +x`) or Dottie `.js` scripts into
+  `~/Library/Application Support/Dottie/MCPTools` (Settings ▸ MCP ▸ Custom tool scripts) to expose custom workflows
+  such as exporting and publishing diagrams directly as MCP tools. Scripts can declare their name, description, and
+  parameters via `# @mcp-param` / `// @mcp-param` comments or a `<script>.json` sidecar; executables receive
+  `DOTTIE_SNAPSHOT_PATH`, `DOTTIE_FILE_PATH`, `DOTTIE_CLI`, `DOTTIE_PARAM_*`, and JSON on `stdin`, while `.js`
+  scripts read arguments from `dottie.params`.
 - **Command line.** Homebrew installs a `dottie` command; otherwise Settings ▸ Command Line does, so you can turn drawings into images
   from Terminal: `dottie render diagram.dottie -o diagram.png`, or `-o diagram.gif` (or `.apng`,
   `.mp4`, or `.json` for Lottie) for an animated page. `dottie simulate` clicks through an interactive page and

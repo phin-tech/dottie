@@ -2,10 +2,13 @@ import SwiftUI
 import AppKit
 import DottieKit
 
-/// Settings ▸ MCP: where the agent server is, whether the app is accepting live edits, and the
-/// command that registers it with an MCP client.
+/// Settings ▸ MCP: where the agent server is, whether the app is accepting live edits, the
+/// command that registers it with an MCP client, agent skills, and custom script MCP tools.
 struct MCPSettings: View {
     @AppStorage(Pref.mcpBinaryPath) private var customPath = ""
+    @StateObject private var customTools = CustomToolStore()
+
+    private static let skillInstallCommand = "npx skills add phin-tech/dottie"
 
     /// Best guess for a dev setup: the SwiftPM build next to this source tree, or a bundled helper.
     private static var guessedPath: String {
@@ -74,31 +77,47 @@ struct MCPSettings: View {
             }
 
             Section("Add to an MCP client") {
-                snippet("Claude Code", addCommand)
-                snippet("JSON config (Claude Desktop and others)", jsonConfig)
+                SnippetRow(title: "Claude Code", text: addCommand)
+                SnippetRow(title: "JSON config (Claude Desktop and others)", text: jsonConfig)
+            }
+
+            Section {
+                SnippetRow(title: "Install command", text: Self.skillInstallCommand)
+            } header: {
+                Text("Agent skills")
+            } footer: {
+                Text("Installs the Dottie skills for Claude Code, Codex, Cursor, and other assistants.")
+                    .foregroundStyle(.secondary)
+            }
+
+            Section {
+                if customTools.entries.isEmpty {
+                    Text("No custom tool scripts installed.")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(customTools.entries, id: \.id) { tool in
+                    CustomToolRow(tool: tool) { on in
+                        customTools.setEnabled(tool.id, on)
+                    }
+                }
+                if let error = customTools.storeError {
+                    Text(error).font(.caption).foregroundStyle(.red)
+                }
+                HStack {
+                    Button("Open Folder") { customTools.openFolder() }
+                    Button("Reload") { customTools.reload() }
+                    Spacer()
+                }
+            } header: {
+                Text("Custom tool scripts")
+            } footer: {
+                Text("Executable scripts (.sh, .py, etc.) and Dottie .js scripts in Application Support/Dottie/MCPTools are exposed as MCP tools. Optional metadata: # @mcp-description, # @mcp-param name:type=default, or a <script>.json sidecar. Executables receive DOTTIE_SNAPSHOT_PATH, DOTTIE_FILE_PATH, DOTTIE_CLI, DOTTIE_ARGS_JSON, and JSON on stdin.")
+                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
-        .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func snippet(_ title: String, _ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(title)
-                Spacer()
-                Button("Copy") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(text, forType: .string)
-                }
-            }
-            Text(text)
-                .font(.caption.monospaced())
-                .textSelection(.enabled)
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
-        }
+        .frame(height: 640)
+        .onAppear { customTools.reload() }
     }
 
     private func chooseBinary() {
@@ -116,5 +135,127 @@ struct MCPSettings: View {
 
     private func jsonQuoted(_ s: String) -> String {
         (try? JSONEncoder().encode(s)).flatMap { String(data: $0, encoding: .utf8) } ?? "\"\(s)\""
+    }
+}
+
+/// Monospaced command or config block with a click-to-copy button and brief confirmation state.
+private struct SnippetRow: View {
+    let title: String
+    let text: String
+    @State private var copied = false
+    @State private var resetTask: Task<Void, Never>?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title)
+                Spacer()
+                Button {
+                    copyToPasteboard()
+                } label: {
+                    Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                }
+                .foregroundStyle(copied ? .green : .primary)
+                .help("Click to copy")
+            }
+            Text(text)
+                .font(.caption.monospaced())
+                .textSelection(.enabled)
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+        }
+        .onDisappear {
+            resetTask?.cancel()
+            resetTask = nil
+        }
+    }
+
+    private func copyToPasteboard() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        copied = true
+        resetTask?.cancel()
+        resetTask = Task {
+            try? await Task.sleep(for: .seconds(1.4))
+            guard !Task.isCancelled else { return }
+            copied = false
+        }
+    }
+}
+
+@MainActor
+private final class CustomToolStore: ObservableObject {
+    @Published private(set) var entries: [CustomToolDefinition] = []
+    @Published private(set) var storeError: String?
+
+    private let registry = CustomToolRegistry()
+
+    func reload() {
+        storeError = nil
+        registry.scan()
+        entries = registry.entries
+    }
+
+    func setEnabled(_ id: String, _ on: Bool) {
+        do {
+            try CustomToolRegistry.setDisabled(id, !on)
+            storeError = nil
+        } catch {
+            storeError = error.localizedDescription
+        }
+        registry.scan()
+        entries = registry.entries
+    }
+
+    func openFolder() {
+        do {
+            try CustomToolRegistry.prepareFolder()
+            storeError = nil
+        } catch {
+            storeError = error.localizedDescription
+        }
+        NSWorkspace.shared.open(CustomToolRegistry.folder)
+        reload()
+    }
+}
+
+private struct CustomToolRow: View {
+    let tool: CustomToolDefinition
+    let setEnabled: (Bool) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(tool.name).font(.body.monospaced()).fontWeight(.medium)
+                Text(tool.kind == .script ? "JS" : "Shell")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
+                Spacer()
+                Toggle("On", isOn: Binding(get: { tool.enabled }, set: setEnabled))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+            }
+            Text(tool.id)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+            if !tool.enabled {
+                Text("Off").font(.caption).foregroundStyle(.secondary)
+            } else if let error = tool.error {
+                Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+            } else {
+                Text(tool.description).font(.caption).foregroundStyle(.secondary)
+                if !tool.parameters.isEmpty {
+                    let paramList = tool.parameters.map { $0.required == true ? "\($0.name)*" : $0.name }.joined(separator: ", ")
+                    Text("Parameters: \(paramList)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(.vertical, 2)
     }
 }

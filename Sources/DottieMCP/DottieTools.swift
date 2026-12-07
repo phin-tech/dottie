@@ -1121,6 +1121,23 @@ actor DottieTools {
 
     /// The Extensions folder as last scanned, and what it looked like then.
     private var extensionCache: (fingerprint: [String], registry: ExtensionRegistry)?
+    /// The custom MCPTools folder as last scanned.
+    private var customToolCache: (fingerprint: [String], registry: CustomToolRegistry)?
+
+    private static let reservedToolNames: Set<String> = Set(definitions.map(\.name))
+
+    private func customToolRegistry(rescan: Bool = false) -> CustomToolRegistry {
+        let fingerprint = CustomToolRegistry.fingerprint()
+        if !rescan, let cache = customToolCache, cache.fingerprint == fingerprint { return cache.registry }
+        let registry = CustomToolRegistry()
+        registry.scan(reservedNames: Self.reservedToolNames)
+        customToolCache = (fingerprint, registry)
+        return registry
+    }
+
+    func allDefinitions() -> [Tool] {
+        Self.definitions + customToolRegistry().availableTools.map(\.mcpTool)
+    }
 
     /// The Extensions folder, rescanned only when a file in it has changed since the last call (or when `rescan`),
     /// so each extension's context stays warm between calls.
@@ -2204,7 +2221,98 @@ actor DottieTools {
             return try await waitForComments(a)
 
         default:
+            if let custom = customToolRegistry().availableTools.first(where: { $0.name == name }) {
+                return try await runCustomTool(custom, a)
+            }
             throw ToolFailure(message: "Unknown tool '\(name)'")
+        }
+    }
+
+    private func runCustomTool(_ tool: CustomToolDefinition, _ a: Args) async throws -> CallTool.Result {
+        switch tool.kind {
+        case .script:
+            let url = (a.string("path")?.isEmpty == false) ? try fileURL(a) : Self.currentURL
+            var file = try load(url)
+            let p = try pageIndex(file, a)
+            var doc = file.pages[p]
+            let before = doc
+            let code = try String(contentsOf: tool.scriptURL, encoding: .utf8)
+            let paramsObj = a.raw.filter { $0.key != "path" && $0.key != "page" }.mapValues(\.customJSONValue)
+            let paramsData = try JSONEncoder().encode(CustomJSONValue.object(paramsObj))
+            let paramsJSON = String(data: paramsData, encoding: .utf8)
+            let result = DottieScript.run(code, on: &doc, in: file, modules: [:], extensions: loadedRuntimes(),
+                                          paramsJSON: paramsJSON, timeLimit: tool.timeout)
+            var report = result.logs.joined(separator: "\n")
+            func append(_ line: String) { report += (report.isEmpty ? "" : "\n") + line }
+            if let error = result.error {
+                append("Script error: \(error)")
+                append("Nothing was changed.")
+                return .init(content: [.plain(report)], isError: true)
+            }
+            if doc != before {
+                file.pages[p] = doc
+                try save(file, to: url)
+                append("Applied\(on(file, p)): \(doc.elements.count) elements now (was \(before.elements.count)).")
+            } else if report.isEmpty && result.value == nil {
+                append("No changes.")
+            }
+            if let value = result.value { append("Result: \(value)") }
+            return text(report)
+
+        case .executable:
+            var resolvedFileURL: URL?
+            var snapshotData: Data?
+            var resolvedPageName: String? = a.string("page")
+
+            if tool.takesDocument {
+                if let rawPath = a.string("path"), !rawPath.isEmpty {
+                    let url = try fileURL(a)
+                    let file = try load(url)
+                    snapshotData = try? file.encoded()
+                    if url == Self.currentURL {
+                        if let ctxPath = LiveClient.threads(LiveThreadRequest(action: .list), path: LiveSocket.currentKey, timeout: 1.5)?.threadContext?.filePath,
+                           !ctxPath.isEmpty {
+                            resolvedFileURL = URL(fileURLWithPath: ctxPath)
+                        }
+                    } else {
+                        resolvedFileURL = url
+                    }
+                    if resolvedPageName == nil, let idx = try? pageIndex(file, a), file.pages.indices.contains(idx) {
+                        resolvedPageName = file.pages[idx].name
+                    }
+                } else if let live = LiveClient.get(path: "current", timeout: 1.5) {
+                    snapshotData = try? live.encoded()
+                    if let ctx = LiveClient.threads(LiveThreadRequest(action: .list), path: LiveSocket.currentKey, timeout: 1.5)?.threadContext {
+                        if let fp = ctx.filePath, !fp.isEmpty {
+                            resolvedFileURL = URL(fileURLWithPath: fp)
+                        }
+                        if resolvedPageName == nil {
+                            resolvedPageName = ctx.currentPageName
+                        }
+                    }
+                }
+            }
+
+            let jsonArgs = a.raw.mapValues(\.customJSONValue)
+            let execResult = try await CustomToolRunner.runExecutable(
+                tool,
+                arguments: jsonArgs,
+                fileURL: resolvedFileURL,
+                snapshotData: snapshotData,
+                pageName: resolvedPageName
+            )
+
+            if execResult.timedOut {
+                throw ToolFailure(message: "Custom tool '\(tool.name)' timed out after \(Int(tool.timeout))s")
+            }
+            let out = execResult.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            let err = execResult.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            let combined = [out, err.isEmpty ? "" : "stderr:\n\(err)"].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            if execResult.exitCode != 0 {
+                let message = combined.isEmpty ? "Script exited with status \(execResult.exitCode)" : combined
+                return .init(content: [.plain(message)], isError: true)
+            }
+            return text(combined.isEmpty ? "Completed (\(tool.name))." : combined)
         }
     }
 
@@ -2755,5 +2863,44 @@ extension DottieTools {
         }
         let targetDesc = pinnedPath ?? "current"
         return text("Timed out after \(Int(timeout))s waiting for Design mode comments on \(targetDesc).")
+    }
+}
+
+private extension CustomToolDefinition {
+    var mcpTool: Tool {
+        Tool(
+            name: name,
+            description: description,
+            inputSchema: .object(jsonSchemaObject().mapValues(\.mcpValue))
+        )
+    }
+}
+
+private extension CustomJSONValue {
+    var mcpValue: Value {
+        switch self {
+        case .null: .null
+        case .bool(let b): .bool(b)
+        case .number(let n):
+            (n.isFinite && n == n.rounded() && abs(n) < 1e15) ? .int(Int(n)) : .double(n)
+        case .string(let s): .string(s)
+        case .array(let a): .array(a.map(\.mcpValue))
+        case .object(let o): .object(o.mapValues(\.mcpValue))
+        }
+    }
+}
+
+private extension Value {
+    var customJSONValue: CustomJSONValue {
+        switch self {
+        case .null: .null
+        case .bool(let b): .bool(b)
+        case .int(let i): .number(Double(i))
+        case .double(let d): .number(d)
+        case .string(let s): .string(s)
+        case .data(_, let d): .string(d.base64EncodedString())
+        case .array(let a): .array(a.map(\.customJSONValue))
+        case .object(let o): .object(o.mapValues(\.customJSONValue))
+        }
     }
 }
