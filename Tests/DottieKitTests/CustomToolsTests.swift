@@ -247,4 +247,30 @@ final class CustomToolsTests: XCTestCase {
         XCTAssertEqual(eff[1].required, true)
         XCTAssertEqual(eff[1].description, "Wiki page title")
     }
+
+    func testRunExecutableTerminatesSubprocessOnTaskCancellation() async throws {
+        try writeFile("sleepy.sh", contents: """
+            #!/bin/bash
+            # @mcp-timeout 30
+            sleep 30
+            """, executable: true)
+
+        let registry = CustomToolRegistry()
+        registry.scan(in: root)
+        let tool = try XCTUnwrap(registry.availableTools.first)
+
+        let started = Date()
+        let task = Task {
+            try await CustomToolRunner.runExecutable(tool, arguments: [:])
+        }
+        try await Task.sleep(for: .milliseconds(150))
+        task.cancel()
+
+        do {
+            _ = try await task.value
+            XCTFail("Expected CancellationError")
+        } catch is CancellationError {
+            XCTAssertLessThan(Date().timeIntervalSince(started), 3.0)
+        }
+    }
 }

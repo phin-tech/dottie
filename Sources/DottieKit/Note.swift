@@ -324,7 +324,7 @@ public enum Note {
         }
     }
 
-    nonisolated(unsafe) private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+    private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
 
     /// The whole note as one attributed string, a paragraph per block, for text up to `width` wide.
     static func attributed(_ source: String, fontSize: Double, font: String? = nil, color: CGColor, width: Double = .greatestFiniteMagnitude) -> NSAttributedString {

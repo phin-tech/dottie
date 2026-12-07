@@ -2072,7 +2072,7 @@ actor DottieTools {
             return try animation(name, a)
 
         case "export_animation":
-            if let pages = try a.string("pages") {
+            if let pages = a.string("pages") {
                 return try exportPages(a, mode: pages)
             }
             let file = try load(try fileURL(a))
@@ -2302,17 +2302,11 @@ actor DottieTools {
                 pageName: resolvedPageName
             )
 
-            if execResult.timedOut {
-                throw ToolFailure(message: "Custom tool '\(tool.name)' timed out after \(Int(tool.timeout))s")
+            let formatted = execResult.formattedOutput(toolName: tool.name, timeout: tool.timeout)
+            if !formatted.succeeded {
+                return .init(content: [.plain(formatted.text)], isError: true)
             }
-            let out = execResult.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-            let err = execResult.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-            let combined = [out, err.isEmpty ? "" : "stderr:\n\(err)"].filter { !$0.isEmpty }.joined(separator: "\n\n")
-            if execResult.exitCode != 0 {
-                let message = combined.isEmpty ? "Script exited with status \(execResult.exitCode)" : combined
-                return .init(content: [.plain(message)], isError: true)
-            }
-            return text(combined.isEmpty ? "Completed (\(tool.name))." : combined)
+            return text(formatted.text)
         }
     }
 

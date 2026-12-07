@@ -6,13 +6,13 @@ import XCTest
 final class ExtensionToolTests: XCTestCase {
     private var root: URL!
 
-    override func setUpWithError() throws {
+    override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("ext-tools-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     }
 
-    override func tearDownWithError() throws {
-        try? FileManager.default.removeItem(at: root)
+    override func tearDown() async throws {
+        if let root { try? FileManager.default.removeItem(at: root) }
     }
 
     private func runtime(_ main: String) throws -> ExtensionRuntime {

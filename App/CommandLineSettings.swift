@@ -10,14 +10,19 @@ struct CommandLineSettings: View {
 
     private static let linkName = "dottie"
 
-    /// The tool shipped inside the app, or the SwiftPM build next to this source tree in a dev setup.
+    /// The tool shipped inside the app, with SwiftPM build fallbacks in Debug builds.
     private static var binaryURL: URL? {
+        let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/dottie-cli")
+        #if DEBUG
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let candidates = [
-            Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/dottie-cli"),
+            bundled,
             root.appendingPathComponent(".build/release/dottie"),
             root.appendingPathComponent(".build/debug/dottie"),
         ]
+        #else
+        let candidates = [bundled]
+        #endif
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
     }
 

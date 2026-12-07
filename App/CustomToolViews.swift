@@ -117,7 +117,10 @@ enum AppCustomToolRunner {
             if tool.takesDocument {
                 if args["path"] == nil { args["path"] = .string(fileURL?.path ?? "current") }
                 if args["page"] == nil { args["page"] = .string(pageName) }
-                snapshotData = try? document.file.encoded()
+                let fileSnapshot = document.file
+                snapshotData = await Task.detached(priority: .userInitiated) {
+                    try? fileSnapshot.encoded()
+                }.value
             }
 
             do {
@@ -128,19 +131,10 @@ enum AppCustomToolRunner {
                     snapshotData: snapshotData,
                     pageName: tool.takesDocument ? pageName : nil
                 )
-                if res.timedOut {
-                    return CustomToolRunOutput(succeeded: false, text: "Timed out after \(Int(tool.timeout))s.")
-                }
-                let out = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-                let err = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-                let combined = [out, err.isEmpty ? "" : "stderr:\n\(err)"].filter { !$0.isEmpty }.joined(separator: "\n\n")
-                if res.exitCode != 0 {
-                    return CustomToolRunOutput(
-                        succeeded: false,
-                        text: combined.isEmpty ? "Exited with status \(res.exitCode)." : combined
-                    )
-                }
-                return CustomToolRunOutput(succeeded: true, text: combined.isEmpty ? "Completed (\(tool.name))." : combined)
+                let formatted = res.formattedOutput(toolName: tool.name, timeout: tool.timeout)
+                return CustomToolRunOutput(succeeded: formatted.succeeded, text: formatted.text)
+            } catch is CancellationError {
+                return CustomToolRunOutput(succeeded: false, text: "Cancelled.")
             } catch {
                 return CustomToolRunOutput(succeeded: false, text: error.localizedDescription)
             }
@@ -159,6 +153,7 @@ struct CustomToolSheet: View {
     @State private var output: CustomToolRunOutput?
     @State private var validationError: String?
     @State private var copiedOutput = false
+    @State private var copyResetTask: Task<Void, Never>?
     @State private var runTask: Task<Void, Never>?
 
     private var params: [CustomToolParameter] { tool.effectiveParameters }
@@ -243,7 +238,12 @@ struct CustomToolSheet: View {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(output.text, forType: .string)
                             copiedOutput = true
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { copiedOutput = false }
+                            copyResetTask?.cancel()
+                            copyResetTask = Task {
+                                try? await Task.sleep(for: .seconds(1.4))
+                                guard !Task.isCancelled else { return }
+                                copiedOutput = false
+                            }
                         } label: {
                             Label(copiedOutput ? "Copied" : "Copy", systemImage: copiedOutput ? "checkmark" : "doc.on.doc")
                                 .font(.caption)
@@ -295,6 +295,8 @@ struct CustomToolSheet: View {
         .onDisappear {
             runTask?.cancel()
             runTask = nil
+            copyResetTask?.cancel()
+            copyResetTask = nil
         }
     }
 

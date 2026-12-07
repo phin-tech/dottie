@@ -5,13 +5,13 @@ import XCTest
 final class ExtensionTests: XCTestCase {
     private var root: URL!
 
-    override func setUpWithError() throws {
+    override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("ext-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     }
 
-    override func tearDownWithError() throws {
-        try? FileManager.default.removeItem(at: root)
+    override func tearDown() async throws {
+        if let root { try? FileManager.default.removeItem(at: root) }
     }
 
     /// Writes `<name>.dottieext` with the manifest and main.js given.

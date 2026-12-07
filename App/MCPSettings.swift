@@ -10,15 +10,20 @@ struct MCPSettings: View {
 
     private static let skillInstallCommand = "npx skills add phin-tech/dottie"
 
-    /// Best guess for a dev setup: the SwiftPM build next to this source tree, or a bundled helper.
+    /// Bundled helper inside `Dottie.app`, with SwiftPM build fallbacks in Debug builds.
     private static var guessedPath: String {
+        let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/dottie-mcp").path
+        #if DEBUG
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let candidates = [
-            Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/dottie-mcp").path,
+            bundled,
             root.appendingPathComponent(".build/release/dottie-mcp").path,
             root.appendingPathComponent(".build/debug/dottie-mcp").path,
         ]
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) } ?? candidates[1]
+        #else
+        return bundled
+        #endif
     }
 
     private var binaryPath: String { customPath.isEmpty ? Self.guessedPath : customPath }

@@ -690,6 +690,20 @@ public struct CustomToolExecutionResult: Equatable, Sendable {
     public var timedOut: Bool
 
     public var succeeded: Bool { !timedOut && exitCode == 0 }
+
+    /// Formats stdout, stderr, exit status, and timeouts consistently for both MCP and ⌘K UI.
+    public func formattedOutput(toolName: String, timeout: Double) -> (succeeded: Bool, text: String) {
+        if timedOut {
+            return (false, "Custom tool '\(toolName)' timed out after \(Int(timeout))s.")
+        }
+        let out = stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        let err = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        let combined = [out, err.isEmpty ? "" : "stderr:\n\(err)"].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        if exitCode != 0 {
+            return (false, combined.isEmpty ? "Script exited with status \(exitCode)." : combined)
+        }
+        return (true, combined.isEmpty ? "Completed (\(toolName))." : combined)
+    }
 }
 
 /// Executes external script tools with diagram snapshot, CLI path, environment variables, and JSON stdin.
@@ -699,15 +713,20 @@ public enum CustomToolRunner {
     /// Finds the bundled `dottie-cli` or a local `dottie` binary for executable scripts to invoke via `$DOTTIE_CLI`.
     public static func locateDottieCLI() -> URL? {
         var candidates: [URL] = []
-        if let helpers = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers") as URL? {
-            candidates.append(helpers.appendingPathComponent("dottie-cli"))
-            candidates.append(helpers.appendingPathComponent("dottie"))
-        }
+        let helpers = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers")
+        candidates.append(helpers.appendingPathComponent("dottie-cli"))
+        candidates.append(helpers.appendingPathComponent("dottie"))
         if let exePath = CommandLine.arguments.first, !exePath.isEmpty {
             let exeDir = URL(fileURLWithPath: exePath).resolvingSymlinksInPath().deletingLastPathComponent()
             candidates.append(exeDir.appendingPathComponent("dottie"))
             candidates.append(exeDir.appendingPathComponent("dottie-cli"))
         }
+        if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
+            for entry in pathEnv.split(separator: ":") where !entry.isEmpty {
+                candidates.append(URL(fileURLWithPath: String(entry), isDirectory: true).appendingPathComponent("dottie"))
+            }
+        }
+        candidates.append(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/dottie"))
         candidates.append(URL(fileURLWithPath: "/opt/homebrew/bin/dottie"))
         candidates.append(URL(fileURLWithPath: "/usr/local/bin/dottie"))
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
@@ -762,72 +781,89 @@ public enum CustomToolRunner {
         let environment = env
         let scriptURL = tool.scriptURL
         let timeout = tool.timeout
+        let processHandle = LockedProcessHandle()
 
-        return try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                do {
-                    let process = Process()
-                    process.executableURL = scriptURL
-                    process.currentDirectoryURL = scriptURL.deletingLastPathComponent()
-                    process.environment = environment
+        try Task.checkCancellation()
 
-                    let stdinPipe = Pipe()
-                    let stdoutPipe = Pipe()
-                    let stderrPipe = Pipe()
-                    process.standardInput = stdinPipe
-                    process.standardOutput = stdoutPipe
-                    process.standardError = stderrPipe
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    do {
+                        let process = Process()
+                        process.executableURL = scriptURL
+                        process.currentDirectoryURL = scriptURL.deletingLastPathComponent()
+                        process.environment = environment
 
-                    let state = LockedProcessState()
-                    stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
-                        let chunk = handle.availableData
-                        if chunk.isEmpty {
-                            handle.readabilityHandler = nil
+                        let stdinPipe = Pipe()
+                        let stdoutPipe = Pipe()
+                        let stderrPipe = Pipe()
+                        process.standardInput = stdinPipe
+                        process.standardOutput = stdoutPipe
+                        process.standardError = stderrPipe
+
+                        let state = LockedProcessState()
+                        stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
+                            let chunk = handle.availableData
+                            if chunk.isEmpty {
+                                handle.readabilityHandler = nil
+                            } else {
+                                state.appendStdout(chunk, limit: maxOutputBytes)
+                            }
+                        }
+                        stderrPipe.fileHandleForReading.readabilityHandler = { handle in
+                            let chunk = handle.availableData
+                            if chunk.isEmpty {
+                                handle.readabilityHandler = nil
+                            } else {
+                                state.appendStderr(chunk, limit: maxOutputBytes)
+                            }
+                        }
+
+                        guard processHandle.prepareToRun() else {
+                            continuation.resume(throwing: CancellationError())
+                            return
+                        }
+                        try process.run()
+                        processHandle.attach(process)
+
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            try? stdinPipe.fileHandleForWriting.write(contentsOf: stdinData)
+                            try? stdinPipe.fileHandleForWriting.close()
+                        }
+
+                        let timer = DispatchSource.makeTimerSource(queue: .global())
+                        timer.schedule(deadline: .now() + timeout)
+                        timer.setEventHandler {
+                            guard process.isRunning else { return }
+                            state.markTimedOut()
+                            processHandle.terminate(process)
+                        }
+                        timer.resume()
+
+                        process.waitUntilExit()
+                        timer.cancel()
+                        processHandle.clear()
+
+                        stdoutPipe.fileHandleForReading.readabilityHandler = nil
+                        stderrPipe.fileHandleForReading.readabilityHandler = nil
+                        let remOut = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+                        if !remOut.isEmpty { state.appendStdout(remOut, limit: maxOutputBytes) }
+                        let remErr = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+                        if !remErr.isEmpty { state.appendStderr(remErr, limit: maxOutputBytes) }
+
+                        if processHandle.isCancelled {
+                            continuation.resume(throwing: CancellationError())
                         } else {
-                            state.appendStdout(chunk, limit: maxOutputBytes)
+                            continuation.resume(returning: state.snapshotResult(exitCode: process.terminationStatus))
                         }
+                    } catch {
+                        processHandle.clear()
+                        continuation.resume(throwing: error)
                     }
-                    stderrPipe.fileHandleForReading.readabilityHandler = { handle in
-                        let chunk = handle.availableData
-                        if chunk.isEmpty {
-                            handle.readabilityHandler = nil
-                        } else {
-                            state.appendStderr(chunk, limit: maxOutputBytes)
-                        }
-                    }
-
-                    try process.run()
-                    stdinPipe.fileHandleForWriting.write(stdinData)
-                    try? stdinPipe.fileHandleForWriting.close()
-
-                    let timer = DispatchSource.makeTimerSource(queue: .global())
-                    timer.schedule(deadline: .now() + timeout)
-                    timer.setEventHandler {
-                        guard process.isRunning else { return }
-                        state.markTimedOut()
-                        process.terminate()
-                        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) {
-                            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-                        }
-                    }
-                    timer.resume()
-
-                    process.waitUntilExit()
-                    timer.cancel()
-
-                    stdoutPipe.fileHandleForReading.readabilityHandler = nil
-                    stderrPipe.fileHandleForReading.readabilityHandler = nil
-                    let remOut = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-                    if !remOut.isEmpty { state.appendStdout(remOut, limit: maxOutputBytes) }
-                    let remErr = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-                    if !remErr.isEmpty { state.appendStderr(remErr, limit: maxOutputBytes) }
-
-                    let result = state.snapshotResult(exitCode: process.terminationStatus)
-                    continuation.resume(returning: result)
-                } catch {
-                    continuation.resume(throwing: error)
                 }
             }
+        } onCancel: {
+            processHandle.cancel()
         }
     }
 
@@ -839,6 +875,55 @@ public enum CustomToolRunner {
     private static func envVarName(_ raw: String) -> String {
         raw.uppercased().map { ($0.isASCII && ($0.isLetter || $0.isNumber)) ? $0 : "_" }
             .reduce(into: "") { $0.append($1) }
+    }
+}
+
+private final class LockedProcessHandle: @unchecked Sendable {
+    private let lock = NSLock()
+    private var process: Process?
+    private var cancelled = false
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    func prepareToRun() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !cancelled
+    }
+
+    func attach(_ p: Process) {
+        lock.lock()
+        let shouldKill = cancelled
+        process = shouldKill ? nil : p
+        lock.unlock()
+        if shouldKill { terminate(p) }
+    }
+
+    func clear() {
+        lock.lock()
+        process = nil
+        lock.unlock()
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let active = process
+        process = nil
+        lock.unlock()
+        if let active { terminate(active) }
+    }
+
+    func terminate(_ p: Process) {
+        guard p.isRunning else { return }
+        p.terminate()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) {
+            if p.isRunning { kill(p.processIdentifier, SIGKILL) }
+        }
     }
 }
 
