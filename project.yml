@@ -244,6 +244,7 @@ targets:
       - App/DesignMode.swift
       - App/Preferences.swift
       - App/MCPSettings.swift
+      - App/CustomToolViews.swift
       - App/CommandLineSettings.swift
       - App/ScriptingSettings.swift
       - App/OptionalLibraries.swift

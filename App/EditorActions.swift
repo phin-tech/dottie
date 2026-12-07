@@ -145,6 +145,8 @@ struct EditorActions {
     var updateExtensionShapes: () -> Void
     // Workspace UI
     var toggleLibrary: () -> Void = {}
+    var isAgentPanelVisible: Bool = false
+    var toggleAgentPanel: () -> Void = {}
     var isDesignMode: Bool = false
     var toggleDesignMode: () -> Void = {}
     var openCommandPalette: () -> Void = {}

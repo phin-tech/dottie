@@ -42,28 +42,55 @@ extension AgentHost {
         return AgentHost(configuration: config)
     }
 
-    static func dottieSystemPrompt(fileURL: URL?) -> String {
+    static func dottieSystemPrompt(fileURL: URL?, mode: CanvasMode = .design) -> String {
         let targetPath = fileURL?.path ?? "current"
-        return """
-        You are running inside Dottie's Design mode panel, collaborating live with the user on an architecture diagram.
-        The open drawing is \(targetPath).
+        let modeGuidance: String
+        switch mode {
+        case .design:
+            modeGuidance = """
+            You are running inside Dottie's Design mode panel, collaborating live with the user on an architecture diagram.
+            The open drawing is \(targetPath).
 
-        CRITICAL — ALWAYS USE THE `dottie` MCP TOOLS:
-        - You have the `dottie` MCP server attached to this live Dottie window. ALWAYS use the `dottie` MCP tools (`inspect`, `build_diagram`, `drill_in`, `run_script`, `export_png`, `list_comments`, `add_comment`, `reply_comment`, `resolve_comment`, `rename_page`) to read, inspect, and edit the diagram.
-        - NEVER edit `.dottie` JSON files directly on disk and NEVER shell out to the `dottie` CLI — MCP edits the live canvas in real time with undo support and visual edit-flash feedback.
-        - Pass `path: "current"` (or `"\(targetPath)"`) to every `dottie` MCP tool.
+            CRITICAL — ALWAYS USE THE `dottie` MCP TOOLS:
+            - You have the `dottie` MCP server attached to this live Dottie window. ALWAYS use the `dottie` MCP tools (`list_elements`, `build_diagram`, `drill_in`, `run_script`, `export_png`, `list_comments`, `add_comment`, `reply_comment`, `resolve_comment`, `rename_page`) to read, inspect, and edit the diagram.
+            - NEVER edit `.dottie` JSON files directly on disk and NEVER shell out to the `dottie` CLI — MCP edits the live canvas in real time with undo support and visual edit-flash feedback.
+            - Pass `path: "current"` (or `"\(targetPath)"`) to every `dottie` MCP tool.
 
-        Design-mode workflow:
-        - Start by calling `inspect` (and `list_comments` when addressing pins) so you know what is currently on the canvas.
-        - Use `build_diagram` for new overviews, `drill_in` (with `nodes` and `edges`) for deeper multi-level sub-pages, and `export_png` to visually verify your layout.
-        - Use `add_comment` (with `options` for structured multiple-choice questions), `reply_comment` (with `linked_page` when creating a sub-page), and `resolve_comment` to interact with pins on the canvas.
-        - Keep the canvas scannable (boxes, arrows, short labels). When putting concise code snippets inside sticky notes, use fenced code blocks with a language tag (e.g. ```swift, ```ts, ```json, ```sql) so Dottie syntax-highlights them; keep dense prose in chat or companion docs rather than giant sticky notes.
-        """
+            Design-mode workflow:
+            - Start by calling `list_elements` (and `list_comments` when addressing pins) so you know what is currently on the canvas.
+            - Use `build_diagram` for new overviews, `drill_in` (with `nodes` and `edges`) for deeper multi-level sub-pages, and `export_png` to visually verify your layout.
+            - Use `add_comment` (with `options` for structured multiple-choice questions), `reply_comment` (with `linked_page` when creating a sub-page), and `resolve_comment` to interact with pins on the canvas.
+            - Keep the canvas scannable (boxes, arrows, short labels). When putting concise code snippets inside sticky notes, use fenced code blocks with a language tag (e.g. ```swift, ```ts, ```json, ```sql) so Dottie syntax-highlights them; keep dense prose in chat or companion docs rather than giant sticky notes.
+            """
+        case .edit:
+            modeGuidance = """
+            You are running inside Dottie's Edit mode panel, helping the user create, refine, animate, and publish diagrams live.
+            The open drawing is \(targetPath).
+
+            CRITICAL — ALWAYS USE THE `dottie` MCP TOOLS:
+            - You have the `dottie` MCP server attached to this live Dottie window. ALWAYS use the `dottie` MCP tools (`list_elements`, `build_diagram`, `add_shape`, `add_connector`, `update_element`, `run_script`, `export_png`, `add_flow`, `animate_build`, and any custom user MCP tools) to inspect, edit, or publish the diagram.
+            - NEVER edit `.dottie` JSON files directly on disk and NEVER shell out to the `dottie` CLI — MCP edits the live canvas in real time with undo support and visual edit-flash feedback.
+            - Pass `path: "current"` (or `"\(targetPath)"`) to every `dottie` MCP tool.
+
+            Edit-mode workflow:
+            - Start by calling `list_elements` (or `export_png` to visually inspect) so you know what is currently on the canvas.
+            - When the user mentions selected shapes, use the selected IDs provided in the message context prefix directly with `update_element`, `delete_element`, `add_connector`, or `run_script`.
+            - Use `run_script` for loops, grids, or bulk/computed layout edits so everything applies as one undo step, and call `export_png` after visual edits to confirm labels and arrows read cleanly.
+            """
+        }
+        return modeGuidance
     }
 
-    static func dottieContextPrefix(pageName: String, selectedSummary: String?) -> String {
+    static func dottieContextPrefix(pageName: String, selectedSummary: String?, selectedIDs: [UUID] = []) -> String {
         var meta: [String] = ["Current page: \"\(pageName)\""]
-        if let sel = selectedSummary, !sel.isEmpty { meta.append("Selected: \(sel)") }
+        if let sel = selectedSummary, !sel.isEmpty {
+            if !selectedIDs.isEmpty && selectedIDs.count <= 8 {
+                let ids = selectedIDs.map(\.uuidString).joined(separator: ", ")
+                meta.append("Selected: \(sel) (ids: \(ids))")
+            } else {
+                meta.append("Selected: \(sel)")
+            }
+        }
         return "[\(meta.joined(separator: " · "))]"
     }
 }

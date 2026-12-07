@@ -218,4 +218,33 @@ final class CustomToolsTests: XCTestCase {
         XCTAssertFalse(slowResult.succeeded)
         XCTAssertTrue(slowResult.timedOut)
     }
+
+    func testEffectiveParametersExtractsFromRawInputSchemaAndFiltersPathPage() throws {
+        try writeFile("publish-wiki.sh", contents: "#!/bin/bash\necho ok\n", executable: true)
+        try writeFile("publish-wiki.sh.json", contents: """
+            {
+              "name": "publish_wiki",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "path": { "type": "string" },
+                  "page": { "type": "string" },
+                  "title": { "type": "string", "description": "Wiki page title" },
+                  "draft": { "type": "boolean", "default": true }
+                },
+                "required": ["title"]
+              }
+            }
+            """)
+
+        let registry = CustomToolRegistry()
+        registry.scan(in: root)
+        let tool = try XCTUnwrap(registry.availableTools.first)
+        let eff = tool.effectiveParameters
+        XCTAssertEqual(eff.map(\.name), ["draft", "title"])
+        XCTAssertEqual(eff[0].type, .boolean)
+        XCTAssertEqual(eff[0].default, .bool(true))
+        XCTAssertEqual(eff[1].required, true)
+        XCTAssertEqual(eff[1].description, "Wiki page title")
+    }
 }

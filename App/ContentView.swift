@@ -16,6 +16,7 @@ struct ContentView: View {
     @AppStorage(Pref.routing) private var prefRouting = Pref.routingDefault
     @State private var showInspector = true
     @State var showLibrary = false
+    @State var showAgentPanel = false
     @State var canvasMode: CanvasMode = .edit
     @State private var savedShowInspector = true
     @State private var savedShowLibrary = false
@@ -54,7 +55,10 @@ struct ContentView: View {
     @State var editingTiming = false
     /// An extension command whose parameter form is open.
     @State var pendingCommand: PendingCommand?
+    /// A custom MCP tool script whose parameter / run sheet is open.
+    @State private var pendingCustomTool: CustomToolDefinition?
     @ObservedObject private var host = ExtensionHost.shared
+    @ObservedObject private var customToolHost = CustomToolHost.shared
 
     var body: some View {
         HStack(spacing: 0) {
@@ -170,7 +174,7 @@ struct ContentView: View {
                             .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topLeading)))
                         }
 
-                        if canvasMode == .design, let note = designState.activeNotification {
+                        if canvasMode == .design || showAgentPanel, let note = designState.activeNotification {
                             HStack(spacing: 8) {
                                 Image(systemName: note.icon)
                                     .font(.callout)
@@ -194,7 +198,7 @@ struct ContentView: View {
                                             document.currentPageID = pid
                                             designState.syncBreadcrumb(for: pid, in: document.file)
                                         }
-                                        if let tid = note.threadID {
+                                        if canvasMode == .design, let tid = note.threadID {
                                             designState.openThread(tid)
                                         }
                                         designState.dismissNotification()
@@ -262,6 +266,7 @@ struct ContentView: View {
                     agentHost: agentHost,
                     fileURL: fileURL,
                     selectedSummary: selectionSummary,
+                    selectedIDs: Array(selection),
                     onSelectThread: { thread in
                         if document.currentPageID != thread.pageID, document.file.index(of: thread.pageID) != nil {
                             document.currentPageID = thread.pageID
@@ -276,6 +281,24 @@ struct ContentView: View {
                         guard document.file.index(of: pid) != nil else { return }
                         document.currentPageID = pid
                         designState.syncBreadcrumb(for: pid, in: document.file)
+                    }
+                )
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            } else if canvasMode == .edit && showAgentPanel {
+                Divider()
+                EditAgentSidebar(
+                    document: document,
+                    design: designState,
+                    agentHost: agentHost,
+                    fileURL: fileURL,
+                    selectedSummary: selectionSummary,
+                    selectedIDs: Array(selection),
+                    onSelectPage: { pid in
+                        guard document.file.index(of: pid) != nil else { return }
+                        document.currentPageID = pid
+                    },
+                    onClose: {
+                        withAnimation(.snappy(duration: 0.18)) { showAgentPanel = false }
                     }
                 )
                 .transition(.move(edge: .trailing).combined(with: .opacity))
@@ -297,6 +320,9 @@ struct ContentView: View {
                 }
             }
             .animation(.easeOut(duration: 0.14), value: showCommandPalette)
+            .onChange(of: showCommandPalette) { _, shown in
+                if shown { customToolHost.reloadIfNeeded() }
+            }
             .onChange(of: document.currentPageID) { _, newPage in
                 // Keep only what is on the new page: a link picked on another page brings its sources back selected.
                 selection = selection.intersection(document.model.elements.map(\.id))
@@ -406,6 +432,33 @@ struct ContentView: View {
                 }
                 .help("Export Drawing")
             }
+            if canvasMode == .edit {
+                ToolbarItem(id: "agent", placement: .primaryAction) {
+                    Toggle(isOn: Binding(
+                        get: { showAgentPanel },
+                        set: { next in
+                            withAnimation(.snappy(duration: 0.18)) { showAgentPanel = next }
+                            if next { agentHost.ensureReady() }
+                        }
+                    )) {
+                        HStack(spacing: 4) {
+                            Label("Agent", systemImage: "sparkles")
+                            if agentHost.isAnswering {
+                                Circle()
+                                    .fill(showAgentPanel ? Color.white : Color.accentColor)
+                                    .frame(width: 5, height: 5)
+                            }
+                            if !agentHost.queuedPrompts.isEmpty {
+                                Text("+\(agentHost.queuedPrompts.count)")
+                                    .font(.caption2.weight(.semibold))
+                                    .monospacedDigit()
+                            }
+                        }
+                    }
+                    .tint(.accentColor)
+                    .help(showAgentPanel ? "Hide Agent (⌥⌘A)" : "Show Agent (⌥⌘A)")
+                }
+            }
             ToolbarItem(id: "inspector", placement: .primaryAction) {
                 Button { showInspector.toggle() } label: {
                     Label("Inspector", systemImage: "sidebar.trailing")
@@ -422,11 +475,11 @@ struct ContentView: View {
         .onAppear {
             designState.bind(fileURL: fileURL)
             designState.syncBreadcrumb(for: document.currentPageID, in: document.file)
-            agentHost.systemPromptProvider = { AgentHost.dottieSystemPrompt(fileURL: fileURL) }
+            agentHost.systemPromptProvider = { AgentHost.dottieSystemPrompt(fileURL: fileURL, mode: canvasMode) }
             designState.onDispatchToLocalAgent = { [agentHost] prompt, label in
                 guard agentHost.isSessionStarted else { return nil }
                 let name = agentHost.selectedHarness?.label ?? "Agent"
-                let ctx = AgentHost.dottieContextPrefix(pageName: document.page.name, selectedSummary: selectionSummary)
+                let ctx = AgentHost.dottieContextPrefix(pageName: document.page.name, selectedSummary: selectionSummary, selectedIDs: Array(selection))
                 switch agentHost.send(prompt, label: label, contextPrefix: ctx) {
                 case .sent:
                     return "Sent to \(name)"
@@ -466,6 +519,18 @@ struct ContentView: View {
                                   revert: { document.preview(p.base) },
                                   run: { runPendingCommand(p, $0) })
         }
+        .sheet(item: $pendingCustomTool) { customTool in
+            CustomToolSheet(tool: customTool) { params in
+                await AppCustomToolRunner.run(
+                    customTool,
+                    params: params,
+                    document: document,
+                    fileURL: fileURL,
+                    selection: selection,
+                    undoManager: undoManager
+                )
+            }
+        }
         // Extension errors for this window: its own document's, and load errors (sent with no document) to the key window.
         .onReceive(NotificationCenter.default.publisher(for: .extensionProblem)) { note in
             let mine = note.object == nil ? activeState == .key : (note.object as? DrawingDocument) === document
@@ -485,11 +550,28 @@ struct ContentView: View {
         .onChange(of: newRouting) { _, r in prefRouting = r.rawValue }
     }
 
+    var isAgentDrawerVisible: Bool {
+        canvasMode == .design ? designState.showThreadsDrawer : showAgentPanel
+    }
+
+    func toggleAgentDrawer() {
+        if canvasMode == .design {
+            let next = !designState.showThreadsDrawer
+            withAnimation(.snappy(duration: 0.18)) { designState.showThreadsDrawer = next }
+            if next { agentHost.ensureReady() }
+        } else {
+            let next = !showAgentPanel
+            withAnimation(.snappy(duration: 0.18)) { showAgentPanel = next }
+            if next { agentHost.ensureReady() }
+        }
+    }
+
     func setCanvasMode(_ next: CanvasMode) {
         guard next != canvasMode else { return }
         if next == .design {
             savedShowInspector = showInspector
             savedShowLibrary = showLibrary
+            if showAgentPanel { designState.showThreadsDrawer = true }
             withAnimation(.snappy(duration: 0.18)) {
                 showInspector = false
                 showLibrary = false
@@ -652,6 +734,9 @@ extension ContentView {
         list.append(PaletteAction(id: "view.library", title: showLibrary ? "Hide Library" : "Show Library", category: "View", symbol: "books.vertical", shortcut: "⌥⌘L") {
             withAnimation(.snappy(duration: 0.18)) { showLibrary.toggle() }
         })
+        list.append(PaletteAction(id: "view.agent", title: isAgentDrawerVisible ? "Hide Agent" : "Show Agent", category: "View", symbol: "sparkles", shortcut: "⌥⌘A") {
+            toggleAgentDrawer()
+        })
         list.append(PaletteAction(id: "view.inspector", title: showInspector ? "Hide Inspector" : "Show Inspector", category: "View", symbol: "sidebar.trailing", shortcut: "⌥⌘I") {
             showInspector.toggle()
         })
@@ -709,6 +794,15 @@ extension ContentView {
                 symbol: "puzzlepiece",
                 shortcut: nil
             ) { act.runExtensionCommand(item.extension, item.command) })
+        }
+        for custom in customToolHost.availableTools {
+            list.append(PaletteAction(
+                id: "mcp.\(custom.id)",
+                title: custom.effectiveParameters.isEmpty ? custom.name : "\(custom.name)…",
+                category: "MCP Tool",
+                symbol: custom.kind == .script ? "curlybraces" : "terminal",
+                shortcut: nil
+            ) { pendingCustomTool = custom })
         }
 
         return list

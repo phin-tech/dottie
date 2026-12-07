@@ -150,7 +150,7 @@ public struct CustomToolMetadata: Codable, Equatable, Sendable {
 }
 
 /// A discovered script tool in `MCPTools/`, ready to expose over MCP when `error == nil && enabled`.
-public struct CustomToolDefinition: Equatable, Sendable {
+public struct CustomToolDefinition: Equatable, Sendable, Identifiable {
     /// Stable identifier (the script filename, e.g. `"publish.sh"`), used for `disabled.json`.
     public var id: String
     /// MCP tool name exposed in `tools/list`.
@@ -167,6 +167,54 @@ public struct CustomToolDefinition: Equatable, Sendable {
     public var error: String?
 
     public var isAvailable: Bool { enabled && error == nil }
+
+    /// Parameter specs for UI forms (from `parameters`, or derived from `rawInputSchema.properties`),
+    /// omitting `path` and `page` which the active document window supplies automatically.
+    public var effectiveParameters: [CustomToolParameter] {
+        if !parameters.isEmpty {
+            return parameters.filter { $0.name != "path" && $0.name != "page" }
+        }
+        guard let rawInputSchema,
+              case .object(let props)? = rawInputSchema["properties"] else {
+            return []
+        }
+        var requiredNames = Set<String>()
+        if case .array(let req)? = rawInputSchema["required"] {
+            for item in req {
+                if case .string(let name) = item { requiredNames.insert(name) }
+            }
+        }
+        return props.keys
+            .filter { $0 != "path" && $0 != "page" }
+            .sorted()
+            .compactMap { key -> CustomToolParameter? in
+                guard case .object(let spec) = props[key] else { return nil }
+                let rawType: String = {
+                    if case .string(let t)? = spec["type"] { return t }
+                    return "string"
+                }()
+                let kind = CustomToolParameter.Kind(rawValue: rawType) ?? .string
+                let desc: String? = {
+                    if case .string(let d)? = spec["description"] { return d }
+                    return nil
+                }()
+                let options: [String]? = {
+                    if case .array(let opts)? = spec["enum"] {
+                        let list = opts.compactMap { if case .string(let s) = $0 { return s } else { return nil } }
+                        return list.isEmpty ? nil : list
+                    }
+                    return nil
+                }()
+                return CustomToolParameter(
+                    name: key,
+                    type: kind,
+                    description: desc,
+                    required: requiredNames.contains(key),
+                    default: spec["default"],
+                    options: options
+                )
+            }
+    }
 
     /// Builds a JSON Schema `object` suitable for MCP `Tool.inputSchema`.
     public func jsonSchemaObject() -> [String: CustomJSONValue] {

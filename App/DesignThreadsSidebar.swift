@@ -2,6 +2,60 @@ import SwiftUI
 import DottieKit
 import TypecaseAgentKit
 
+/// Tabs shared by the Edit mode Agent drawer (`agent`, `activity`) and Design mode drawer (`agent`, `threads`, `activity`).
+enum AgentDrawerTab: String, CaseIterable {
+    case agent = "Agent"
+    case threads = "Threads"
+    case activity = "Activity"
+}
+
+/// Right-side drawer in Edit mode matching the Design mode Agent/Activity drawer UX.
+struct EditAgentSidebar: View {
+    @ObservedObject var document: DrawingDocument
+    @ObservedObject var design: DesignModeState
+    @ObservedObject var agentHost: AgentHost
+    var fileURL: URL?
+    var selectedSummary: String?
+    var selectedIDs: [UUID]
+    var onSelectPage: (UUID) -> Void
+    var onClose: () -> Void
+
+    @State private var tab: AgentDrawerTab = .agent
+
+    var body: some View {
+        VStack(spacing: 0) {
+            AgentDrawerHeader(
+                tabs: [.agent, .activity],
+                selection: $tab,
+                agentHost: agentHost,
+                questionCount: 0,
+                closeHelp: "Hide Agent Drawer (⌥⌘A)",
+                onClose: onClose
+            )
+
+            switch tab {
+            case .agent:
+                DesignAgentPanel(
+                    document: document,
+                    design: design,
+                    agentHost: agentHost,
+                    fileURL: fileURL,
+                    selectedSummary: selectedSummary,
+                    selectedIDs: selectedIDs,
+                    mode: .edit
+                )
+            case .threads:
+                EmptyView()
+            case .activity:
+                AgentActivityFeed(design: design, onSelectThread: { _ in }, onSelectPage: onSelectPage)
+            }
+        }
+        .frame(width: tab == .agent ? 320 : 288)
+        .clipped()
+        .background(.bar)
+    }
+}
+
 /// Right-side drawer in Design mode with three tabs:
 /// - **Agent**: live chat with the user's installed coding agent harness (Claude Code, Pi, OpenCode, etc.).
 /// - **Threads**: running list of all threads & agent questions across every page.
@@ -12,14 +66,9 @@ struct DesignThreadsSidebar: View {
     @ObservedObject var agentHost: AgentHost
     var fileURL: URL?
     var selectedSummary: String?
+    var selectedIDs: [UUID] = []
     var onSelectThread: (DesignThread) -> Void
     var onSelectPage: (UUID) -> Void
-
-    enum Tab: String, CaseIterable {
-        case agent = "Agent"
-        case threads = "Threads"
-        case activity = "Activity"
-    }
 
     enum Filter: String, CaseIterable {
         case all = "All"
@@ -28,7 +77,7 @@ struct DesignThreadsSidebar: View {
         case resolved = "Resolved"
     }
 
-    @State private var tab: Tab = .agent
+    @State private var tab: AgentDrawerTab = .agent
     @State private var filter: Filter = .all
 
     private var filteredThreads: [DesignThread] {
@@ -48,60 +97,15 @@ struct DesignThreadsSidebar: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                HStack(spacing: 2) {
-                    ForEach(Tab.allCases, id: \.self) { t in
-                        let selected = tab == t
-                        Button {
-                            withAnimation(.easeOut(duration: 0.14)) { tab = t }
-                        } label: {
-                            HStack(spacing: 4) {
-                                if t == .agent && agentHost.isAnswering {
-                                    Circle()
-                                        .fill(selected ? Color.white : Color.accentColor)
-                                        .frame(width: 5, height: 5)
-                                }
-                                Text(t.rawValue)
-                                    .font(.caption.weight(selected ? .semibold : .medium))
-                                if t == .agent && !agentHost.queuedPrompts.isEmpty {
-                                    Text("+\(agentHost.queuedPrompts.count)")
-                                        .font(.system(size: 9, weight: .bold))
-                                        .monospacedDigit()
-                                        .padding(.horizontal, 4)
-                                        .padding(.vertical, 0.5)
-                                        .background(selected ? Color.white.opacity(0.24) : Color.accentColor.opacity(0.18), in: Capsule())
-                                        .foregroundStyle(selected ? .white : Color.accentColor)
-                                }
-                                if t == .threads && !design.agentQuestions.isEmpty {
-                                    Text("\(design.agentQuestions.count)")
-                                        .font(.system(size: 9, weight: .bold))
-                                        .monospacedDigit()
-                                        .padding(.horizontal, 4)
-                                        .padding(.vertical, 0.5)
-                                        .background(selected ? Color.white.opacity(0.24) : Color.purple.opacity(0.18), in: Capsule())
-                                        .foregroundStyle(selected ? .white : Color.purple)
-                                }
-                            }
-                            .foregroundStyle(selected ? .white : .secondary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 4)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(selected ? Color.accentColor : Color.clear)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(2.5)
-                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-                IconButton("xmark", help: "Hide Drawer") {
-                    withAnimation(.snappy(duration: 0.18)) { design.showThreadsDrawer = false }
-                }
+            AgentDrawerHeader(
+                tabs: AgentDrawerTab.allCases,
+                selection: $tab,
+                agentHost: agentHost,
+                questionCount: design.agentQuestions.count,
+                closeHelp: "Hide Drawer"
+            ) {
+                withAnimation(.snappy(duration: 0.18)) { design.showThreadsDrawer = false }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
 
             switch tab {
             case .agent:
@@ -110,12 +114,14 @@ struct DesignThreadsSidebar: View {
                     design: design,
                     agentHost: agentHost,
                     fileURL: fileURL,
-                    selectedSummary: selectedSummary
+                    selectedSummary: selectedSummary,
+                    selectedIDs: selectedIDs,
+                    mode: .design
                 )
             case .threads:
                 threadsContent
             case .activity:
-                activityContent
+                AgentActivityFeed(design: design, onSelectThread: onSelectThread, onSelectPage: onSelectPage)
             }
         }
         .frame(width: tab == .agent ? 320 : 288)
@@ -308,115 +314,6 @@ struct DesignThreadsSidebar: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Activity Tab
-
-    @ViewBuilder
-    private var activityContent: some View {
-        HStack {
-            Text("\(design.activity.count) event\(design.activity.count == 1 ? "" : "s") this session")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-            Spacer()
-            if !design.activity.isEmpty {
-                Button("Clear") {
-                    design.clearActivity()
-                }
-                .font(.caption2)
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 6)
-
-        Divider()
-
-        if design.activity.isEmpty {
-            VStack(spacing: 8) {
-                Spacer()
-                Image(systemName: "waveform.path.ecg")
-                    .font(.title2)
-                    .foregroundStyle(.tertiary)
-                Text("No agent activity yet")
-                    .font(.callout)
-                    .fontWeight(.medium)
-                    .foregroundStyle(.secondary)
-                Text("Live diagram edits, new sub-pages, replies, and questions from your agent appear here in real time.")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 16)
-                Spacer()
-            }
-            .frame(maxWidth: .infinity)
-        } else {
-            ScrollView {
-                LazyVStack(spacing: 6) {
-                    ForEach(design.activity) { item in
-                        activityRow(item)
-                    }
-                }
-                .padding(8)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func activityRow(_ item: DesignActivityItem) -> some View {
-        let (icon, tint): (String, Color) = switch item.kind {
-        case .edit: ("sparkles", .accentColor)
-        case .question: ("questionmark.bubble.fill", .purple)
-        case .reply: ("checkmark.bubble.fill", .green)
-        case .resolved: ("checkmark.circle.fill", .secondary)
-        }
-
-        Button {
-            if let tid = item.threadID, let thread = design.threads.first(where: { $0.id == tid }) {
-                onSelectThread(thread)
-            } else if let pid = item.pageID {
-                onSelectPage(pid)
-            }
-        } label: {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: icon)
-                    .font(.caption)
-                    .foregroundStyle(tint)
-                    .frame(width: 16, height: 16)
-                    .padding(.top, 1)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 4) {
-                        Text(item.title)
-                            .font(.caption)
-                            .fontWeight(.semibold)
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        Text(item.timestamp, style: .time)
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                            .monospacedDigit()
-                    }
-                    if let detail = item.detail, !detail.isEmpty {
-                        Text(detail)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-            }
-            .padding(8)
-            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
-            )
-        }
-        .buttonStyle(.plain)
-    }
-
     // MARK: - Helpers
 
     private var emptyIcon: String {
@@ -549,5 +446,185 @@ struct DesignThreadsSidebar: View {
         default:
             return "Canvas note"
         }
+    }
+}
+
+/// Shared segmented tab header + close button for both Edit and Design Agent drawers.
+private struct AgentDrawerHeader: View {
+    let tabs: [AgentDrawerTab]
+    @Binding var selection: AgentDrawerTab
+    @ObservedObject var agentHost: AgentHost
+    let questionCount: Int
+    let closeHelp: String
+    let onClose: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 2) {
+                ForEach(tabs, id: \.self) { t in
+                    let selected = selection == t
+                    Button {
+                        withAnimation(.easeOut(duration: 0.14)) { selection = t }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if t == .agent && agentHost.isAnswering {
+                                Circle()
+                                    .fill(selected ? Color.white : Color.accentColor)
+                                    .frame(width: 5, height: 5)
+                            }
+                            Text(t.rawValue)
+                                .font(.caption.weight(selected ? .semibold : .medium))
+                            if t == .agent && !agentHost.queuedPrompts.isEmpty {
+                                Text("+\(agentHost.queuedPrompts.count)")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .monospacedDigit()
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 0.5)
+                                    .background(selected ? Color.white.opacity(0.24) : Color.accentColor.opacity(0.18), in: Capsule())
+                                    .foregroundStyle(selected ? .white : Color.accentColor)
+                            }
+                            if t == .threads && questionCount > 0 {
+                                Text("\(questionCount)")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .monospacedDigit()
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 0.5)
+                                    .background(selected ? Color.white.opacity(0.24) : Color.purple.opacity(0.18), in: Capsule())
+                                    .foregroundStyle(selected ? .white : Color.purple)
+                            }
+                        }
+                        .foregroundStyle(selected ? .white : .secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(selected ? Color.accentColor : Color.clear)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(2.5)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            IconButton("xmark", help: closeHelp, action: onClose)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+    }
+}
+
+/// Shared live Activity feed for both Edit and Design Agent drawers.
+private struct AgentActivityFeed: View {
+    @ObservedObject var design: DesignModeState
+    var onSelectThread: (DesignThread) -> Void
+    var onSelectPage: (UUID) -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("\(design.activity.count) event\(design.activity.count == 1 ? "" : "s") this session")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                Spacer()
+                if !design.activity.isEmpty {
+                    Button("Clear") {
+                        design.clearActivity()
+                    }
+                    .font(.caption2)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 6)
+
+            Divider()
+
+            if design.activity.isEmpty {
+                VStack(spacing: 8) {
+                    Spacer()
+                    Image(systemName: "waveform.path.ecg")
+                        .font(.title2)
+                        .foregroundStyle(.tertiary)
+                    Text("No agent activity yet")
+                        .font(.callout)
+                        .fontWeight(.medium)
+                        .foregroundStyle(.secondary)
+                    Text("Live diagram edits, new sub-pages, replies, and questions from your agent appear here in real time.")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 16)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 6) {
+                        ForEach(design.activity) { item in
+                            activityRow(item)
+                        }
+                    }
+                    .padding(8)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func activityRow(_ item: DesignActivityItem) -> some View {
+        let (icon, tint): (String, Color) = switch item.kind {
+        case .edit: ("sparkles", .accentColor)
+        case .question: ("questionmark.bubble.fill", .purple)
+        case .reply: ("checkmark.bubble.fill", .green)
+        case .resolved: ("checkmark.circle.fill", .secondary)
+        }
+
+        Button {
+            if let tid = item.threadID, let thread = design.threads.first(where: { $0.id == tid }) {
+                onSelectThread(thread)
+            } else if let pid = item.pageID {
+                onSelectPage(pid)
+            }
+        } label: {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: icon)
+                    .font(.caption)
+                    .foregroundStyle(tint)
+                    .frame(width: 16, height: 16)
+                    .padding(.top, 1)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 4) {
+                        Text(item.title)
+                            .font(.caption)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text(item.timestamp, style: .time)
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .monospacedDigit()
+                    }
+                    if let detail = item.detail, !detail.isEmpty {
+                        Text(detail)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            .padding(8)
+            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+            )
+        }
+        .buttonStyle(.plain)
     }
 }

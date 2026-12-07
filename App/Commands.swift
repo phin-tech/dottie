@@ -117,6 +117,9 @@ struct DottieCommands: Commands {
             Button("Toggle Library") { editor?.toggleLibrary() }
                 .keyboardShortcut("l", modifiers: [.command, .option])
                 .disabled(editor == nil)
+            Button(editor?.isAgentPanelVisible == true ? "Hide Agent" : "Show Agent") { editor?.toggleAgentPanel() }
+                .keyboardShortcut("a", modifiers: [.command, .option])
+                .disabled(editor == nil)
             Button(editor?.isDesignMode == true ? "Exit Design Mode" : "Design Mode") { editor?.toggleDesignMode() }
                 .keyboardShortcut("d", modifiers: [.command, .shift])
                 .disabled(editor == nil)

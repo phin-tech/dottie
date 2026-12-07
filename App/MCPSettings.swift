@@ -6,7 +6,7 @@ import DottieKit
 /// command that registers it with an MCP client, agent skills, and custom script MCP tools.
 struct MCPSettings: View {
     @AppStorage(Pref.mcpBinaryPath) private var customPath = ""
-    @StateObject private var customTools = CustomToolStore()
+    @ObservedObject private var customTools = CustomToolHost.shared
 
     private static let skillInstallCommand = "npx skills add phin-tech/dottie"
 
@@ -181,42 +181,6 @@ private struct SnippetRow: View {
             guard !Task.isCancelled else { return }
             copied = false
         }
-    }
-}
-
-@MainActor
-private final class CustomToolStore: ObservableObject {
-    @Published private(set) var entries: [CustomToolDefinition] = []
-    @Published private(set) var storeError: String?
-
-    private let registry = CustomToolRegistry()
-
-    func reload() {
-        storeError = nil
-        registry.scan()
-        entries = registry.entries
-    }
-
-    func setEnabled(_ id: String, _ on: Bool) {
-        do {
-            try CustomToolRegistry.setDisabled(id, !on)
-            storeError = nil
-        } catch {
-            storeError = error.localizedDescription
-        }
-        registry.scan()
-        entries = registry.entries
-    }
-
-    func openFolder() {
-        do {
-            try CustomToolRegistry.prepareFolder()
-            storeError = nil
-        } catch {
-            storeError = error.localizedDescription
-        }
-        NSWorkspace.shared.open(CustomToolRegistry.folder)
-        reload()
     }
 }
 

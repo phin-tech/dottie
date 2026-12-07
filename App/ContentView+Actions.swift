@@ -169,6 +169,8 @@ extension ContentView {
             repeatLastCommand: { repeatLastExtensionCommand() },
             updateExtensionShapes: { updateExtensionShapes() },
             toggleLibrary: { withAnimation(.snappy(duration: 0.18)) { showLibrary.toggle() } },
+            isAgentPanelVisible: isAgentDrawerVisible,
+            toggleAgentPanel: { toggleAgentDrawer() },
             isDesignMode: canvasMode == .design,
             toggleDesignMode: { setCanvasMode(canvasMode == .design ? .edit : .design) },
             openCommandPalette: { showCommandPalette.toggle() })
