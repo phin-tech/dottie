@@ -10,6 +10,8 @@ export type Expr =
   | { k: "lit"; v: Var }
   | { k: "name"; name: string }
   | { k: "metric"; metric: string; target: string }
+  | { k: "series"; ref: string; at: Expr | null; step: boolean }
+  | { k: "state"; target: string; name: string }
   | { k: "not"; e: Expr }
   | { k: "neg"; e: Expr }
   | { k: "bin"; op: string; l: Expr; r: Expr }
@@ -41,17 +43,27 @@ export function parseExpr(text: string): Expr | null {
 
 /** What a metric reads; null when it can't be had (every comparison with it then fails). */
 export type MetricRead = (metric: string, target: string) => number | null;
+/** What a data table lookup reads (`table.col`, x, step); null when missing. */
+export type DataRead = (ref: string, x: number, step: boolean) => number | null;
+/** What an element's autonomous state reads (`target` anchor/id, or "" for own); null when unknown. */
+export type ElemStateRead = (target: string) => string | null;
 
 /** The value with these variables (a missing one is false). */
-export function evaluate(e: Expr, state: Record<string, Var>, metric: MetricRead | null = null): Var {
+export function evaluate(e: Expr, state: Record<string, Var>, metric: MetricRead | null = null,
+  data: DataRead | null = null, elemState: ElemStateRead | null = null): Var {
   switch (e.k) {
     case "lit": return e.v;
     case "name": return state[e.name] ?? false;
     case "metric": return metric?.(e.metric, e.target) ?? NaN;
-    case "not": return !truthy(evaluate(e.e, state, metric));
-    case "neg": return -num(evaluate(e.e, state, metric));
+    case "series": {
+      const x = e.at ? num(evaluate(e.at, state, metric, data, elemState)) : (state.time !== undefined ? num(state.time) : NaN);
+      return data?.(e.ref, x, e.step) ?? NaN;
+    }
+    case "state": return elemState?.(e.target) === e.name;
+    case "not": return !truthy(evaluate(e.e, state, metric, data, elemState));
+    case "neg": return -num(evaluate(e.e, state, metric, data, elemState));
     case "call": {
-      const xs = e.args.map((a) => num(evaluate(a, state, metric)));
+      const xs = e.args.map((a) => num(evaluate(a, state, metric, data, elemState)));
       const fold = (better: (a: number, b: number) => boolean): number => {
         if (xs.some(Number.isNaN)) return NaN;
         let out = xs[0];
@@ -72,9 +84,9 @@ export function evaluate(e: Expr, state: Record<string, Var>, metric: MetricRead
       }
     }
     case "bin": {
-      if (e.op === "&&") return truthy(evaluate(e.l, state, metric)) && truthy(evaluate(e.r, state, metric));
-      if (e.op === "||") return truthy(evaluate(e.l, state, metric)) || truthy(evaluate(e.r, state, metric));
-      const a = evaluate(e.l, state, metric), b = evaluate(e.r, state, metric);
+      if (e.op === "&&") return truthy(evaluate(e.l, state, metric, data, elemState)) && truthy(evaluate(e.r, state, metric, data, elemState));
+      if (e.op === "||") return truthy(evaluate(e.l, state, metric, data, elemState)) || truthy(evaluate(e.r, state, metric, data, elemState));
+      const a = evaluate(e.l, state, metric, data, elemState), b = evaluate(e.r, state, metric, data, elemState);
       const x = num(a), y = num(b);
       switch (e.op) {
         case "+": return x + y;
@@ -103,6 +115,7 @@ export function exprNames(e: Expr): string[] {
   const walk = (x: Expr): void => {
     switch (x.k) {
       case "name": if (!out.includes(x.name)) out.push(x.name); break;
+      case "series": if (x.at) walk(x.at); else if (!out.includes("time")) out.push("time"); break;
       case "not": case "neg": walk(x.e); break;
       case "bin": walk(x.l); walk(x.r); break;
       case "call": x.args.forEach(walk); break;
@@ -118,6 +131,38 @@ export function exprMetrics(e: Expr): { metric: string; target: string }[] {
   const walk = (x: Expr): void => {
     switch (x.k) {
       case "metric": out.push({ metric: x.metric, target: x.target }); break;
+      case "series": if (x.at) walk(x.at); break;
+      case "not": case "neg": walk(x.e); break;
+      case "bin": walk(x.l); walk(x.r); break;
+      case "call": x.args.forEach(walk); break;
+    }
+  };
+  walk(e);
+  return out;
+}
+
+/** The `table.column` data series references it reads. */
+export function exprSeries(e: Expr): string[] {
+  const out: string[] = [];
+  const walk = (x: Expr): void => {
+    switch (x.k) {
+      case "series": if (!out.includes(x.ref)) out.push(x.ref); if (x.at) walk(x.at); break;
+      case "not": case "neg": walk(x.e); break;
+      case "bin": walk(x.l); walk(x.r); break;
+      case "call": x.args.forEach(walk); break;
+    }
+  };
+  walk(e);
+  return out;
+}
+
+/** The element state checks it reads (`state(target, name)`). */
+export function exprStates(e: Expr): { target: string; name: string }[] {
+  const out: { target: string; name: string }[] = [];
+  const walk = (x: Expr): void => {
+    switch (x.k) {
+      case "state": out.push({ target: x.target, name: x.name }); break;
+      case "series": if (x.at) walk(x.at); break;
       case "not": case "neg": walk(x.e); break;
       case "bin": walk(x.l); walk(x.r); break;
       case "call": x.args.forEach(walk); break;
@@ -237,6 +282,44 @@ class Parser {
       this.i++;
       return { k: "metric", metric: name, target };
     }
+    if ((name === "series" || name === "step") && called) {
+      this.eat("(");
+      const ident = (): string | null => {
+        this.skip();
+        if (!isLetter(s[this.i])) return null;
+        const a = this.i;
+        while (isLetter(s[this.i]) || isDigit(s[this.i])) this.i++;
+        const id = s.slice(a, this.i).join("");
+        return id.length <= MAX_NAME ? id : null;
+      };
+      const table = ident();
+      if (!table || !this.eat(".")) return null;
+      const col = ident();
+      if (!col) return null;
+      let at: Expr | null = null;
+      if (this.eat(",")) { at = this.or(); if (!at) return null; }
+      if (!this.eat(")")) return null;
+      return { k: "series", ref: `${table}.${col}`, at, step: name === "step" };
+    }
+    if (name === "state" && called) {
+      this.eat("(");
+      const from = this.i;
+      while (this.i < s.length && s[this.i] !== "," && s[this.i] !== ")" && s[this.i] !== "(") this.i++;
+      const first = s.slice(from, this.i).join("").replace(/^[ \t]+|[ \t]+$/g, "");
+      if (!first) return null;
+      if (this.eat(",")) {
+        const from2 = this.i;
+        while (this.i < s.length && s[this.i] !== ")" && s[this.i] !== "(") this.i++;
+        if (s[this.i] !== ")") return null;
+        const second = s.slice(from2, this.i).join("").replace(/^[ \t]+|[ \t]+$/g, "");
+        this.i++;
+        if (!second) return null;
+        return { k: "state", target: first, name: second };
+      }
+      if (s[this.i] !== ")") return null;
+      this.i++;
+      return { k: "state", target: "", name: first };
+    }
     if (name in FUNCTIONS) {
       if (!called || !this.eat("(")) return null;
       const args: Expr[] = [];
@@ -278,22 +361,35 @@ export function clock(seconds: number): string {
   return `${two(Math.trunc(d / 3600))}:${two(Math.trunc(d / 60) % 60)}:${two(d % 60)}`;
 }
 
-/** `text` with each `{expression}` that reads only the page's variables replaced by its value (PageState.filling). */
-export function filling(text: string, values: Record<string, Var>): string {
+/** `text` with each `{expression}` that reads only the page's variables and data tables replaced by its value
+ * (PageState.filling, ADRs 0007, 0009). */
+export function filling(text: string, values: Record<string, Var>,
+  data: DataRead | null = null, scene: string | null = null, caption: string | null = null,
+  elemState: ElemStateRead | null = null): string {
   if (!text.includes("{")) return text;
   let out = "", rest = text;
   for (let open = rest.indexOf("{"); open >= 0; open = rest.indexOf("{")) {
     out += rest.slice(0, open);
     const close = rest.indexOf("}", open);
     if (close < 0) { out += rest.slice(open); rest = ""; break; }
-    const inner = rest.slice(open + 1, close);
-    const e = inner.includes("{") ? null : parseExpr(inner);
-    const names = e ? exprNames(e) : [];
-    if (e && exprMetrics(e).length === 0 && names.length > 0 && names.every((n) => values[n] !== undefined)) {
-      const v = evaluate(e, values);
-      out += e.k === "call" && e.fn === "clock" ? clock(num(v)) : describeVar(v);
+    const inner = rest.slice(open + 1, close).trim();
+    if (inner === "caption" && caption !== null) {
+      out += caption;
+    } else if (inner === "scene" && scene !== null) {
+      out += scene;
+    } else if (inner === "state" && elemState?.("") != null) {
+      out += elemState("")!;
+    } else if (inner.startsWith("state(") && inner.endsWith(")") && elemState?.(inner.slice(6, -1).trim()) != null) {
+      out += elemState(inner.slice(6, -1).trim())!;
+    } else {
+      const e = inner.includes("{") ? null : parseExpr(inner);
+      const names = e ? exprNames(e) : [];
+      if (e && exprMetrics(e).length === 0 && exprStates(e).length === 0 && names.length > 0 && names.every((n) => values[n] !== undefined)) {
+        const v = evaluate(e, values, null, data);
+        out += e.k === "call" && e.fn === "clock" ? clock(num(v)) : describeVar(v);
+      }
+      else out += rest.slice(open, close + 1);
     }
-    else out += rest.slice(open, close + 1);
     rest = rest.slice(close + 1);
   }
   return out + rest;

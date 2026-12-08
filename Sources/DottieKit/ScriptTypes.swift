@@ -352,7 +352,15 @@ extension DottieScript {
         }
 
         type Metric = "throughput" | "load" | "delay" | "backlog" | "depth" | "inFlight" | "transit" | "backup";
-        type GaugeStyle = "number" | "bar" | "dial" | "slots";
+        type GaugeStyle = "number" | "bar" | "dial" | "slots" | "line" | "area";
+        type FlowStyle = "packets" | "crowd";
+        interface DataTableInput { columns: string[]; rows: number[][] }
+        interface StateRule { from?: string; to: string; when?: Condition; after?: number }
+        interface ElementStates { initial: string; rules: StateRule[] }
+        interface ElementRepeat {
+            data?: string; count?: number; layout?: "row" | "column" | "grid"; gap?: number; columns?: number;
+            x?: string; y?: string; width?: string; height?: string; opacity?: string; when?: Condition;
+        }
 
         /** The page's metrics in one frame (dottie.metrics): by element id and flow id. */
         interface Metrics {
@@ -726,9 +734,19 @@ extension DottieScript {
             /** Removes the camera. */
             camera(t: null): void;
             /** A scene marker: the HTML player stops at each, unless loop makes it a looping scene that plays round
-             * until something leaves it. Returns its name, which is what click: {scene} takes. */
-            scene(t: number, name?: string, options?: { loop?: boolean }): string;
-            scene(t: number, options: { loop?: boolean }): string;
+             * until something leaves it. Optional `caption` ({caption} in text) and `focus` (dim everything else). */
+            scene(t: number, name?: string, options?: { loop?: boolean; caption?: string; focus?: Ref | Ref[] }): string;
+            scene(t: number, options: { loop?: boolean; caption?: string; focus?: Ref | Ref[] }): string;
+            /** Attaches a named numeric data table ({columns, rows} or CSV string) to the page, read by series(table.col),
+             * step(table.col) and gauges (ADR 0009); null removes it; no args returns the page's tables. */
+            data(): Record<string, DataTableInput>;
+            data(name: string, table: DataTableInput | string | null): { columns: string[]; rows: number } | null;
+            /** Sets an element's autonomous state machine (ADR 0009), read by state(name), state(target, name) and {state};
+             * null removes it. */
+            states(target: Ref, spec: ElementStates | null): Element | null;
+            /** Repeats a prototype shape from a page data table or fixed count (ADR 0009), arranged in row/column/grid
+             * or by expressions over row columns, `index` and `time`; null removes it. */
+            repeatShape(target: Ref, spec: ElementRepeat | null): Element | null;
             /** Makes a scene (named by its name or its time) loop, or with false stop as usual. */
             loopScene(scene: string | number, loop?: boolean): void;
             /** A page variable and its starting value (default false); null removes it. Returns every variable. */
@@ -765,11 +783,16 @@ extension DottieScript {
                 /** Its volume, or destinations, while a condition on variables (or `time`) holds, the last that holds
                  * winning: a spike, or a router sending it elsewhere. Its queue drains to where it goes now. */
                 overrides?: { when: Condition; volume?: number | string; to?: Ref | Ref[] }[];
+                /** How traffic is drawn: "packets" (default) or "crowd" (dense jittered marks batched into one path). */
+                style?: FlowStyle;
+                /** Lateral ribbon spread in points for "crowd" flows (default 18). */
+                width?: number;
                 id?: Ref }): FlowInfo;
-            /** A gauge showing a metric of an element or flow: a number, bar, dial or slots (a grid of squares, one per
-             * unit of max, colored by the flows filling it), drawn by every renderer. load
-             * defaults to warn 0.7 and alarm 0.9. */
+            /** A gauge showing a metric of an element or flow — or a data series (`{series: "table.col"}`) — as a
+             * number, bar, dial, slots, line or area chart (ADRs 0003, 0009). */
             gauge(target: Ref, options: { metric: Metric; x?: number; y?: number; near?: "right" | "left" | "above" | "below"; width?: number; height?: number; style?: GaugeStyle;
+                max?: number; warn?: number; alarm?: number; label?: string }): Element;
+            gauge(options: { series: string; x?: number; y?: number; width?: number; height?: number; style?: GaugeStyle;
                 max?: number; warn?: number; alarm?: number; label?: string }): Element;
             /** Each element turns `color` (default red) while its own `metric` (default load) is at or past `at` (default 1).
              * Returns the condition it wrote. */

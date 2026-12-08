@@ -19,17 +19,67 @@
     },
     "gauge": {
       "type": "object",
-      "description": "Shows a metric (ADR 0003): when the page is posed, the element is drawn as plain paths and a label.",
-      "required": ["metric", "of"],
+      "description": "Shows a metric or data series (ADRs 0003, 0009): when the page is posed, the element is drawn as plain paths and a label.",
       "additionalProperties": false,
       "properties": {
         "metric": { "enum": ["throughput", "load", "delay", "backlog", "depth", "inFlight", "transit", "backup"] },
         "of": { "$ref": "#/$defs/uuid", "description": "The element or flow it measures." },
-        "max": { "type": "number", "description": "What a full bar or dial stands for." },
+        "series": { "type": "string", "description": "A table.column data series to read or plot instead of a simulation metric (ADR 0009)." },
+        "max": { "type": "number", "description": "What a full bar, dial, chart or slots grid stands for." },
         "warn": { "type": "number", "description": "At or past this it turns amber." },
         "alarm": { "type": "number", "description": "At or past this it turns red." },
-        "style": { "enum": ["number", "bar", "dial", "slots"] },
+        "style": { "enum": ["number", "bar", "dial", "slots", "line", "area"] },
         "label": { "type": "string" }
+      }
+    },
+    "dataTable": {
+      "type": "object",
+      "description": "A named numeric table on a page (ADR 0009): column 0 is the lookup key (timeline seconds by default).",
+      "required": ["columns", "rows"],
+      "additionalProperties": false,
+      "properties": {
+        "columns": { "type": "array", "items": { "type": "string" } },
+        "rows": { "type": "array", "items": { "type": "array", "items": { "type": "number" } } }
+      }
+    },
+    "elementStates": {
+      "type": "object",
+      "description": "Autonomous per-element state machine (ADR 0009), stepped deterministically over time.",
+      "required": ["initial", "rules"],
+      "additionalProperties": false,
+      "properties": {
+        "initial": { "type": "string" },
+        "rules": { "type": "array", "items": { "$ref": "#/$defs/stateRule" } }
+      }
+    },
+    "stateRule": {
+      "type": "object",
+      "description": "One transition of an element's autonomous state machine (ADR 0009).",
+      "required": ["to"],
+      "additionalProperties": false,
+      "properties": {
+        "from": { "type": "string" },
+        "to": { "type": "string" },
+        "when": { "type": "string" },
+        "after": { "type": "number", "minimum": 0 }
+      }
+    },
+    "elementRepeat": {
+      "type": "object",
+      "description": "Repeats a prototype element from a page data table or fixed count (ADR 0009).",
+      "additionalProperties": false,
+      "properties": {
+        "data": { "type": "string", "description": "Name of a page data table; omitted uses count." },
+        "count": { "type": "integer", "minimum": 0, "maximum": 200 },
+        "layout": { "enum": ["row", "column", "grid"] },
+        "gap": { "type": "number" },
+        "columns": { "type": "integer", "minimum": 1 },
+        "x": { "type": "string" },
+        "y": { "type": "string" },
+        "width": { "type": "string" },
+        "height": { "type": "string" },
+        "opacity": { "type": "string" },
+        "when": { "type": "string" }
       }
     },
     "uuid": {
@@ -68,7 +118,8 @@
         "timeline": { "$ref": "#/$defs/timeline" },
         "symbols": { "type": "array", "description": "Drawings placed by symbol elements, each with its own animation.", "items": { "$ref": "#/$defs/symbol" } },
         "variables": { "type": "object", "description": "Page variables and their starting values: true or false, or numbers (version 3, ADR 0007). Clicks set and toggle them on the web; elements with a when follow them.", "propertyNames": { "$ref": "#/$defs/variableName" }, "additionalProperties": { "type": ["boolean", "number"] } },
-        "flows": { "type": "array", "items": { "$ref": "#/$defs/flow" }, "description": "Traffic the players route over the connectors drawn in each frame (ADR 0002)." }
+        "flows": { "type": "array", "items": { "$ref": "#/$defs/flow" }, "description": "Traffic the players route over the connectors drawn in each frame (ADR 0002)." },
+        "data": { "type": "object", "description": "Named numeric data tables read by series(...), step(...) and gauges (ADR 0009).", "propertyNames": { "$ref": "#/$defs/variableName" }, "additionalProperties": { "$ref": "#/$defs/dataTable" } }
       }
     },
     "flow": {
@@ -89,7 +140,9 @@
         "volume": { "oneOf": [{ "type": "number", "minimum": 0 }, { "type": "string" }],
           "description": "How much it carries, in the page's own unit (ADR 0003); 1 by default. A string is an expression of the page's variables and time, worked out each frame (ADR 0008)." },
         "overrides": { "type": "array", "description": "Its volume, or destinations, while a condition on the page's variables (or time) holds, the last that holds winning.",
-          "items": { "$ref": "#/$defs/flowOverride" } }
+          "items": { "$ref": "#/$defs/flowOverride" } },
+        "style": { "enum": ["packets", "crowd"], "description": "How traffic is drawn: packets (default) or crowd (dense jittered marks batched into one path, ADR 0009)." },
+        "width": { "type": "number", "minimum": 0, "description": "Lateral ribbon spread in points for crowd flows; 18 by default." }
       }
     },
     "variableName": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$" },
@@ -241,7 +294,9 @@
         "queue": { "type": "boolean", "description": "A shape that is a queue: traffic that can't go on waits at the nearest one before whatever is full (ADR 0003)." },
         "containerID": { "$ref": "#/$defs/uuid", "description": "The container this element is in (ADR 0006): it moves with it, and the container fits round it." },
         "container": { "$ref": "#/$defs/container" },
-        "gauge": { "$ref": "#/$defs/gauge" }
+        "gauge": { "$ref": "#/$defs/gauge" },
+        "states": { "$ref": "#/$defs/elementStates" },
+        "repeat": { "$ref": "#/$defs/elementRepeat" }
       }
     },
     "extensionRef": {
@@ -432,7 +487,9 @@
       "properties": {
         "t": { "type": "number" },
         "name": { "type": "string" },
-        "loop": { "type": "boolean", "description": "A looping scene: the web players don't stop on reaching it, and at its end go back to its start." }
+        "loop": { "type": "boolean", "description": "A looping scene: the web players don't stop on reaching it, and at its end go back to its start." },
+        "caption": { "type": "string", "description": "A sentence stating what this scene beat shows (ADR 0009)." },
+        "focus": { "type": "array", "items": { "$ref": "#/$defs/uuid" }, "description": "Element IDs highlighted during this scene; everything else dims (ADR 0009)." }
       }
     },
     "click": {

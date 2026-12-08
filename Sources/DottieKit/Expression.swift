@@ -79,6 +79,10 @@ public indirect enum Expr: Equatable, Sendable {
     case name(String)
     /// A metric of the element or flow named by `target` (an anchor or id); "" is the element's own.
     case metric(metric: String, target: String)
+    /// A lookup into a page data table (`series(table.col, x)` or `step(table.col, x)`); nil `at` uses `time` (ADR 0009).
+    case series(ref: String, at: Expr?, step: Bool)
+    /// Whether an element (`target` anchor/id, or "" for own) is in state `name` (ADR 0009).
+    case state(target: String, name: String)
     case not(Expr)
     case negate(Expr)
     case binary(String, Expr, Expr)
@@ -94,18 +98,27 @@ public indirect enum Expr: Equatable, Sendable {
         return e
     }
 
-    /// The value with these variables (a missing one is false) and `metric` giving a metric's value (nil: not
-    /// known, so every comparison with it fails).
-    public func value(_ state: [String: Var], metric: ((PageState.MetricTerm) -> Double?)? = nil) -> Var {
+    /// The value with these variables (a missing one is false), `metric` giving a metric's value, `data` giving a
+    /// data series lookup, and `elemState` giving an element's current state name (ADR 0009).
+    public func value(_ state: [String: Var],
+                      metric: ((PageState.MetricTerm) -> Double?)? = nil,
+                      data: ((String, Double, Bool) -> Double?)? = nil,
+                      elemState: ((String) -> String?)? = nil) -> Var {
         switch self {
         case .literal(let v): return v
         case .name(let n): return state[n] ?? .bool(false)
         case .metric(let m, let t):
             return .number(metric?(PageState.MetricTerm(metric: m, target: t, op: "", value: 0)) ?? .nan)
-        case .not(let e): return .bool(!e.value(state, metric: metric).truthy)
-        case .negate(let e): return .number(-e.value(state, metric: metric).number)
+        case .series(let ref, let at, let step):
+            let x = at.map { $0.value(state, metric: metric, data: data, elemState: elemState).number }
+                ?? (state[PageState.time]?.number ?? .nan)
+            return .number(data?(ref, x, step) ?? .nan)
+        case .state(let target, let name):
+            return .bool(elemState?(target) == name)
+        case .not(let e): return .bool(!e.value(state, metric: metric, data: data, elemState: elemState).truthy)
+        case .negate(let e): return .number(-e.value(state, metric: metric, data: data, elemState: elemState).number)
         case .call(let f, let args):
-            let xs = args.map { $0.value(state, metric: metric).number }
+            let xs = args.map { $0.value(state, metric: metric, data: data, elemState: elemState).number }
             func fold(_ better: (Double, Double) -> Bool) -> Double {
                 if xs.contains(where: \.isNaN) { return .nan }
                 var out = xs[0]
@@ -126,11 +139,11 @@ public indirect enum Expr: Equatable, Sendable {
             }
         case .binary(let op, let l, let r):
             switch op {
-            case "&&": return .bool(l.value(state, metric: metric).truthy && r.value(state, metric: metric).truthy)
-            case "||": return .bool(l.value(state, metric: metric).truthy || r.value(state, metric: metric).truthy)
+            case "&&": return .bool(l.value(state, metric: metric, data: data, elemState: elemState).truthy && r.value(state, metric: metric, data: data, elemState: elemState).truthy)
+            case "||": return .bool(l.value(state, metric: metric, data: data, elemState: elemState).truthy || r.value(state, metric: metric, data: data, elemState: elemState).truthy)
             default: break
             }
-            let a = l.value(state, metric: metric), b = r.value(state, metric: metric)
+            let a = l.value(state, metric: metric, data: data, elemState: elemState), b = r.value(state, metric: metric, data: data, elemState: elemState)
             let x = a.number, y = b.number
             switch op {
             case "+": return .number(x + y)
@@ -159,10 +172,12 @@ public indirect enum Expr: Equatable, Sendable {
         func walk(_ e: Expr) {
             switch e {
             case .name(let n): if !out.contains(n) { out.append(n) }
+            case .series(_, let at, _):
+                if let at { walk(at) } else if !out.contains(PageState.time) { out.append(PageState.time) }
             case .not(let x), .negate(let x): walk(x)
             case .binary(_, let a, let b): walk(a); walk(b)
             case .call(_, let args): args.forEach(walk)
-            case .literal, .metric: break
+            case .literal, .metric, .state: break
             }
         }
         walk(self)
@@ -175,10 +190,46 @@ public indirect enum Expr: Equatable, Sendable {
         func walk(_ e: Expr) {
             switch e {
             case .metric(let m, let t): out.append((m, t))
+            case .series(_, let at, _): if let at { walk(at) }
             case .not(let x), .negate(let x): walk(x)
             case .binary(_, let a, let b): walk(a); walk(b)
             case .call(_, let args): args.forEach(walk)
-            case .literal, .name: break
+            case .literal, .name, .state: break
+            }
+        }
+        walk(self)
+        return out
+    }
+
+    /// The `table.column` data series references it reads.
+    public var seriesRefs: [String] {
+        var out: [String] = []
+        func walk(_ e: Expr) {
+            switch e {
+            case .series(let ref, let at, _):
+                if !out.contains(ref) { out.append(ref) }
+                if let at { walk(at) }
+            case .not(let x), .negate(let x): walk(x)
+            case .binary(_, let a, let b): walk(a); walk(b)
+            case .call(_, let args): args.forEach(walk)
+            case .literal, .name, .metric, .state: break
+            }
+        }
+        walk(self)
+        return out
+    }
+
+    /// The element state checks it reads, as (target, stateName).
+    public var stateChecks: [(target: String, name: String)] {
+        var out: [(String, String)] = []
+        func walk(_ e: Expr) {
+            switch e {
+            case .state(let t, let n): out.append((t, n))
+            case .series(_, let at, _): if let at { walk(at) }
+            case .not(let x), .negate(let x): walk(x)
+            case .binary(_, let a, let b): walk(a); walk(b)
+            case .call(_, let args): args.forEach(walk)
+            case .literal, .name, .metric: break
             }
         }
         walk(self)
@@ -287,6 +338,42 @@ private struct ExprParser {
             i += 1
             return .metric(metric: name, target: target)
         }
+        if name == "series" || name == "step", called {
+            _ = eat("(")
+            skip()
+            func ident() -> String? {
+                skip()
+                guard i < s.count, s[i] == "_" || ("a"..."z").contains(s[i]) || ("A"..."Z").contains(s[i]) else { return nil }
+                let a = i
+                while i < s.count, s[i] == "_" || ("a"..."z").contains(s[i]) || ("A"..."Z").contains(s[i]) || ("0"..."9").contains(s[i]) { i += 1 }
+                let id = String(String.UnicodeScalarView(s[a..<i]))
+                return id.unicodeScalars.count <= PageState.maxName ? id : nil
+            }
+            guard let table = ident(), eat("."), let col = ident() else { return nil }
+            var at: Expr? = nil
+            if eat(",") { guard let e = or() else { return nil }; at = e }
+            guard eat(")") else { return nil }
+            return .series(ref: "\(table).\(col)", at: at, step: name == "step")
+        }
+        if name == "state", called {
+            _ = eat("(")
+            let from = i
+            while i < s.count, s[i] != ",", s[i] != ")", s[i] != "(" { i += 1 }
+            let first = String(String.UnicodeScalarView(s[from..<i])).trimmingCharacters(in: .whitespaces)
+            guard !first.isEmpty else { return nil }
+            if eat(",") {
+                let from2 = i
+                while i < s.count, s[i] != ")", s[i] != "(" { i += 1 }
+                guard i < s.count, s[i] == ")" else { return nil }
+                let second = String(String.UnicodeScalarView(s[from2..<i])).trimmingCharacters(in: .whitespaces)
+                i += 1
+                guard !second.isEmpty else { return nil }
+                return .state(target: first, name: second)
+            }
+            guard i < s.count, s[i] == ")" else { return nil }
+            i += 1
+            return .state(target: "", name: first)
+        }
         if let arity = Expr.functions[name] {
             guard called, eat("(") else { return nil }
             var args: [Expr] = []
@@ -364,19 +451,33 @@ extension DottieScript {
 }
 
 extension PageState {
-    /// `text` with each `{expression}` that reads only the page's variables replaced by its value (ADR 0007):
-    /// "Clicked {count} times", "{count * 2} left". Braces holding anything else, or nothing a variable names, stay.
-    public static func filling(_ text: String, _ values: [String: Var]) -> String {
+    /// `text` with each `{expression}` that reads only the page's variables and data tables replaced by its value
+    /// (ADRs 0007, 0009): "Clicked {count} times", "{round(series(sale.p50))} ms", "{caption}", "{scene}".
+    public static func filling(_ text: String, _ values: [String: Var],
+                               data: [String: DataTable]? = nil,
+                               scene: String? = nil, caption: String? = nil,
+                               elemState: ((String) -> String?)? = nil) -> String {
         guard text.contains("{") else { return text }
+        let readData: ((String, Double, Bool) -> Double?)? = data.map { tables in
+            { ref, x, step in DataTable.lookup(ref, in: tables, at: x, step: step) }
+        }
         var out = "", rest = Substring(text)
         while let open = rest.firstIndex(of: "{") {
             out += rest[..<open]
             guard let close = rest[open...].firstIndex(of: "}") else { break }
-            let inner = String(rest[rest.index(after: open)..<close])
-            if !inner.contains("{"), let e = Expr.parse(inner), e.metrics.isEmpty, !e.names.isEmpty,
-               e.names.allSatisfy({ values[$0] != nil }) {
-                if case .call("clock", _) = e { out += PageState.clock(e.value(values).number) }
-                else { out += e.value(values).description }
+            let inner = String(rest[rest.index(after: open)..<close]).trimmingCharacters(in: .whitespaces)
+            if inner == "caption", let caption {
+                out += caption
+            } else if inner == "scene", let scene {
+                out += scene
+            } else if inner == "state", let s = elemState?("") {
+                out += s
+            } else if inner.hasPrefix("state("), inner.hasSuffix(")"), let s = elemState?(String(inner.dropFirst(6).dropLast()).trimmingCharacters(in: .whitespaces)) {
+                out += s
+            } else if !inner.contains("{"), let e = Expr.parse(inner), e.metrics.isEmpty, e.stateChecks.isEmpty,
+                      !e.names.isEmpty, e.names.allSatisfy({ values[$0] != nil }) {
+                if case .call("clock", _) = e { out += PageState.clock(e.value(values, data: readData).number) }
+                else { out += e.value(values, data: readData).description }
             } else {
                 out += rest[open...close]
             }

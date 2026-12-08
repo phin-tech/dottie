@@ -147,8 +147,32 @@ A number worked out per frame from the flows and state: throughput, load, transi
 _Avoid_: stat, measurement
 
 **Gauge**:
-A rectangle that shows one metric as a number, bar, dial or slots (a grid of squares), drawn as plain shapes when the page is posed.
+A rectangle that shows one metric or data series as a number, bar, dial, slots (a grid of squares), line or area chart, drawn as plain shapes when the page is posed.
 _Avoid_: meter, widget, dial (that is one style)
+
+**Data table**:
+A named table of numeric columns and rows on a page (`data`) that `series(...)`, `step(...)` and gauges read over `time` (ADR 0009).
+_Avoid_: dataset, CSV blob
+
+**Caption**:
+The sentence on a scene marker (`caption`) stating what that beat shows, substituted into `{caption}` text and shown in the player.
+_Avoid_: subtitle, narration
+
+**Focus**:
+The elements a scene marker highlights (`focus`), dimming everything else while that scene plays.
+_Avoid_: spotlight, isolation
+
+**Element state**:
+An element's own autonomous state machine (`states`), stepped deterministically from `t = 0` by rules over metrics, `time`, `after` dwell time and other elements' states (ADR 0009).
+_Avoid_: FSM, local variable
+
+**Crowd**:
+A flow style (`style: "crowd"`) that draws dense, jittered small marks batched into one compound path to show scale and queue congestion.
+_Avoid_: particle system, swarm
+
+**Repeater**:
+An element's `repeat` spec (`Element.repeat`) that expands one prototype shape from a `data` table or fixed `count` into a row, column, grid, or expression-placed marks (ADR 0009).
+_Avoid_: array modifier, clone group
 
 **Simulation**:
 Playing a page as `<dottie-player>` would, with no browser (clicks, waits, snapshots), to check an interactive page.

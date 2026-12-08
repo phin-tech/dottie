@@ -66,7 +66,7 @@ More of the MCP tools, by purpose:
 | Stencils (flowchart symbols, icons, imported SVG sets) and pictures | `list_stencils`, `add_stencil`, `add_image` |
 | Symbols, defined once and placed many times | `make_symbol`, `place_symbol` |
 | Extension shapes and commands | `list_extensions`, `add_shape` with `extension`, `run_command` |
-| Interactive pages: traffic and states | `add_flow`, `define_state`, `add_override`, `set_variable`, `add_gauge`; worked examples in `script_api` `example` |
+| Interactive pages: traffic, data and states | `add_flow`, `set_data`, `set_states`, `set_repeat`, `define_state`, `add_override`, `set_variable`, `add_gauge`; worked examples in `script_api` `example` |
 | Controls for an interactive page | `add_button`, `add_choice`, `add_reset`, `add_legend` |
 | Exports, and checking an interactive page | `export_svg`, `export_mermaid`, `export_animation`, `simulate` |
 | Design mode comments (interactive Q&A and review) | `list_comments`, `reply_comment`, `resolve_comment`, `wait_for_comments` — see `skills/dottie-design/SKILL.md` for the full interactive system-design loop |
@@ -79,7 +79,8 @@ Any page can move. Most animations come from a few tools:
 - `add_transition`: an entrance, exit or emphasis for chosen shapes (pop, grow, wipe, draw, fade, pulse, …).
 - `send_packet`: a dot, or a labelled pill such as `POST /orders`, travels along a connector.
 - `set_camera` and `add_scene`: pan and zoom across a large diagram, and stop at named scenes; the HTML export then
-  steps through the scenes like slides. `loop: true` makes a scene play round instead of stopping.
+  steps through the scenes like slides. `loop: true` makes a scene play round instead of stopping; `caption` states
+  the beat's claim (`{caption}` in text) and `focus` highlights chosen elements while dimming the rest.
 - `add_keyframe` and `set_timeline` for anything else, and `clear_animation` to start over.
 
 ### Showing how a system behaves
@@ -100,8 +101,12 @@ or the resources `dottie://examples/<name>`. Run one with `run_script` on an emp
    backlog, piled at the shape in front of the bottleneck (a queue in front of busy workers, a hub in front of a full
    lane), or at the nearest shape marked `queue: true` before it (SQS in front of workers and their table). The
    pile grows while the scenario lasts and drains, as packets, when there's room again. A flow's `overrides:
-   [{when: "spike", volume: 12}]` changes its volume per scenario, so a spike is one flow. `add_gauge` shows a metric (load, throughput, backlog, depth, transit, backup, …) as a
-   number, bar, dial or `slots` (a square per unit of capacity, in each flow's color: tasks under a quota).
+   [{when: "spike", volume: 12}]` changes its volume per scenario, so a spike is one flow; `style: "crowd"` (with optional
+   `width`) draws dense jittered small marks batched into one path. `add_gauge` shows a metric (load, throughput, backlog, depth, transit, backup, …) or a `series: "table.col"` from `set_data` as a
+   number, bar, dial, `slots` (a square per unit of capacity, in each flow's color), `line` or `area` history chart.
+   `set_data` attaches numeric CSV or `{columns, rows}` tables read by `series(table.col, x?)` and `step(table.col, x?)`;
+   `set_states` gives an element autonomous state transitions (`{initial, rules: [{from?, to, when?, after?}]}`) read by `state(name)`, `state(target, name)` and `{state}` in labels;
+   `set_repeat` repeats one prototype shape from a `data` table or fixed `count` (in a `row`, `column`, `grid`, or by expressions over row columns, `index` and `time`).
    On a page with a timeline, conditions, flow volumes and `{…}` text can read `time`, the timeline's seconds, so a
    scenario unfolds by itself as the page plays: `volume: "clamp((time - 15) * 180, 0, 3400)"` ramps a flow,
    `{when: "time >= 20", volume: 900}` steps it, an override's `to` reroutes it (its queue drains there), and text

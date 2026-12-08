@@ -91,8 +91,15 @@ extension DiagramOps {
             for o in e.overrides ?? [] where PageState.mentionsMetric(o.when) && o != o.looksOnly {
                 out.append("The override `\(o.when)` compares a metric, so only its looks apply (not offline, cost, capacity, delay or reroute)")
             }
-            if let g = e.gauge, !ids.contains(g.of) {
-                out.append("A gauge (\(g.label ?? g.metric)) measures \(g.of.uuidString), which is no element or flow, so it shows a dash")
+            if let g = e.gauge {
+                if let ref = g.series {
+                    let parts = ref.split(separator: ".", maxSplits: 1).map(String.init)
+                    if parts.count != 2 || doc.data?[parts[0]]?.columns.contains(parts[1]) != true {
+                        out.append("A gauge (\(g.label ?? ref)) reads `\(ref)`, which is not in the page's data tables, so it shows a dash")
+                    }
+                } else if !ids.contains(g.of) {
+                    out.append("A gauge (\(g.label ?? g.metric)) measures \(g.of.uuidString), which is no element or flow, so it shows a dash")
+                }
             }
         }
         return Array(out.prefix(limit))

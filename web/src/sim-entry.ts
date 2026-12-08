@@ -10,6 +10,7 @@ import type { Var } from "./expression.ts";
 
 interface Request {
   t: number;
+  duration?: number;
   values: Record<string, Var> | null;
   offline: string[];
   since: number | null;
@@ -22,30 +23,34 @@ let current: Page | null = null;
 
 /** Keeps the posed page, with its flows, that the next frames are worked out on: a .dottie page as JSON text. */
 function page(json: string): void {
-  current = parseDottie({ version: 2, pages: [JSON.parse(json)] }).pages[0];
+  current = parseDottie({ version: 3, pages: [JSON.parse(json)] }).pages[0];
 }
 
-/** One frame's packets (`[id, x, y, size, layer]`, styled by their flow in Swift) and metrics, as JSON text. */
+/** One frame's packets (`[id, x, y, size, layer]`, styled by their flow in Swift), crowds, element states and metrics. */
 function frame(request: string): string {
   if (!current) throw new Error("no page");
   const r = JSON.parse(request) as Request;
   // Swift leaves out keys whose value is nil: no `values` is every element whatever its `when` (StateChoice.all).
   r.values ??= null; r.since ??= null; r.offline ??= []; r.carried ??= {};
   const page = current;
-  const out = flowFrame(page.flows, page, r.t, r.values, new Set(r.offline), r.since, r.carried);
+  const offline = new Set(r.offline);
+  const out = flowFrame(page.flows, page, r.t, r.values, offline, r.since, r.carried);
   const since = Math.max(0, Math.min(r.since ?? r.t, 1e6));
-  const { plan, readings } = finishPlan(page.elements, out.metrics, r.values, page, since, r.carried);
-  // Per element changed: its id, the overrides whose looks apply, and a gauge's drawing (Swift builds the elements).
-  const finish: [string, number[], Drawn | null][] = [];
+  const duration = r.duration ?? page.timeline?.duration ?? r.t;
+  const { plan, readings } = finishPlan(page.elements, out.metrics, r.values, page, since, r.carried, r.t, duration, out.states, offline);
+  // Per element changed: its id, the overrides whose looks apply, a gauge's drawing, and optional text (`{state}`).
+  const finish: [string, number[], Drawn | null, string | null][] = [];
   page.elements.forEach((e, i) => {
-    const { applied, gauge: g } = plan[i];
-    if (applied.length === 0 && !g) return;
+    const { applied, text, gauge: g } = plan[i];
+    if (applied.length === 0 && !g && text == null) return;
     let shown = e;
     for (const k of applied) shown = applyOverride(looksOnly(e.overrides![k]), shown);
-    finish.push([e.id, applied, g && shown.gauge ? drawn(gauge(shown, shown.gauge, g.value, page, page.flows ?? [], g)) : null]);
+    finish.push([e.id, applied, g && shown.gauge ? drawn(gauge(shown, shown.gauge, g.value, page, page.flows ?? [], g)) : null, text ?? null]);
   });
   return JSON.stringify({
     packets: out.packets.map((p) => [p.id, p.x, p.y, p.width, p.layerID]),
+    crowds: out.crowds.map((c) => [c.id, c.x, c.y, c.width, c.height, c.layerID, c.subpaths ?? [], c.style.fill]),
+    states: out.states,
     elements: Object.fromEntries(out.metrics.elements),
     flows: Object.fromEntries(out.metrics.flows),
     carry: { ...out.metrics.carry, ...readings },

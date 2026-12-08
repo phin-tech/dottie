@@ -6,10 +6,10 @@
 import type { Element, Flow, Gauge, Page, PathSubpath, RGBA, Style } from "./model.ts";
 import { clamp, DEFAULT_COLOR, DEFAULT_EVERY, DEFAULT_SIZE, DEFAULT_SPEED, flowTree, packetID, routeCost, type FlowTree } from "./flows.ts";
 import { Polyline, type Point } from "./path.ts";
-import { applyOverride, conditionNames, holds, looksOnly, mentionsMetric, TIME, type MetricTerm } from "./state.ts";
+import { applyOverride, conditionNames, dataReader, holds, lookupData, looksOnly, mentionsMetric, mentionsState, TIME, type MetricTerm } from "./state.ts";
 import { tracing } from "./timeline.ts";
 import { indexOf } from "./connector.ts";
-import { evaluate, exprMetrics, num, parseExpr, type Var } from "./expression.ts";
+import { evaluate, exprMetrics, filling, num, parseExpr, type DataRead, type ElemStateRead, type Var } from "./expression.ts";
 
 /** A connector's or shape's metrics in one frame (ElementMetrics). */
 export interface ElementMetrics { throughput: number; load: number | null; delay: number; backlog: number; inFlight: number; depth: number }
@@ -51,30 +51,30 @@ export function metricValue(m: FrameMetrics, metric: string, id: string): number
 
 const TINY = 1e-9;
 
-/** A volume worked out (ADR 0008): a number as it is, 0...1e12 (null or not finite: 1); an expression of the
- * variables and `time` with these values, 0...1e12 (one that can't be read, reads a metric, or isn't a number: 0). */
-function volumeIn(v: number | string | null, values: Record<string, Var> | null): number {
+/** A volume worked out (ADR 0008, 0009): a number as it is, 0...1e12 (null or not finite: 1); an expression of the
+ * variables, `time` and `data` with these values, 0...1e12 (one that can't be read, reads a metric, or isn't a number: 0). */
+function volumeIn(v: number | string | null, values: Record<string, Var> | null, data: DataRead | null = null): number {
   if (typeof v !== "string") return clamp(v, 1, 0, 1e12);
   const e = parseExpr(v);
   if (!e || exprMetrics(e).length > 0) return 0;
-  const x = num(evaluate(e, values ?? {}));
+  const x = num(evaluate(e, values ?? {}, null, data));
   return Number.isFinite(x) ? Math.min(Math.max(x, 0), 1e12) : 0;
 }
 
 /** The volume a flow carries with these values (null: its own): the last override that holds, else its own. */
-function amountIn(f: Flow, values: Record<string, Var> | null): number {
+function amountIn(f: Flow, values: Record<string, Var> | null, data: DataRead | null = null): number {
   let v = f.volume;
   if (values !== null && f.overrides) {
-    for (const o of f.overrides) if (o.volume !== null && !mentionsMetric(o.when) && holds(o.when, values)) v = o.volume;
+    for (const o of f.overrides) if (o.volume !== null && !mentionsMetric(o.when) && !mentionsState(o.when) && holds(o.when, values, null, data)) v = o.volume;
   }
-  return volumeIn(v, values);
+  return volumeIn(v, values, data);
 }
 
 /** Where a flow goes with these values: the destinations of the last override that holds and sets some, else its own. */
-function targetsIn(f: Flow, values: Record<string, Var> | null): string[] {
+function targetsIn(f: Flow, values: Record<string, Var> | null, data: DataRead | null = null): string[] {
   let to = f.to;
   if (values !== null && f.overrides) {
-    for (const o of f.overrides) if (o.to && o.to.length > 0 && !mentionsMetric(o.when) && holds(o.when, values)) to = o.to;
+    for (const o of f.overrides) if (o.to && o.to.length > 0 && !mentionsMetric(o.when) && !mentionsState(o.when) && holds(o.when, values, null, data)) to = o.to;
   }
   return to;
 }
@@ -124,13 +124,120 @@ interface Way { line: Polyline; length: number; inside: [number, number, number]
 /** The key of a flow's queue at a shape in `FrameMetrics.carry` and `carried` (DottieDocument.queueKey). */
 export const queueKey = (shape: string, flow: string): string => shape + "|" + flow;
 
+/** Seconds between ticks when stepping autonomous per-element state machines (ADR 0009). */
+const STATE_STEP = 0.1;
+/** Cached per-element state timelines: `key` → `{ states: Record<string, string>[] }` where index `k` is `k * STATE_STEP`. */
+const stateCache = new Map<string, { states: Record<string, string>[]; entered: Record<string, number>[] }>();
+
+function stateReader(states: Record<string, string>, frame: Page): (target: string, own: string | null) => string | null {
+  const anchors = new Map<string, string>();
+  for (const e of frame.elements) if (e.anchor !== null && !anchors.has(e.anchor)) anchors.set(e.anchor, e.id);
+  const UUID = /^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$/;
+  return (target, own) => {
+    const id = target === "" ? own : anchors.get(target) ?? (UUID.test(target) ? target.toUpperCase() : null);
+    return id === null ? null : states[id] ?? null;
+  };
+}
+
+/** Resolves autonomous per-element state machines (`Element.states`, ADR 0009) deterministically from `t = 0` to `t`. */
+export function resolveElementStates(flows: Flow[] | null, frame: Page, t: number, values: Record<string, Var> | null,
+  baseOffline: Set<string> = new Set()): Record<string, string> {
+  const stateful = frame.elements.filter((e) => e.states != null);
+  if (stateful.length === 0) return {};
+  if (values === null) {
+    const out: Record<string, string> = {};
+    for (const e of stateful) out[e.id] = e.states!.initial;
+    return out;
+  }
+  const others = Object.fromEntries(Object.entries(values).filter(([k]) => k !== TIME));
+  const key = JSON.stringify([
+    frame.id,
+    stateful.map((e) => [e.id, e.states]),
+    (flows ?? []).map((f) => [f.id, f.from, f.to, f.volume, f.when, f.overrides ?? null]),
+    frame.data ?? null,
+    others,
+    [...baseOffline].sort(),
+  ]);
+  let entry = stateCache.get(key);
+  if (!entry) {
+    if (stateCache.size > 32) stateCache.clear();
+    const init: Record<string, string> = {}, entered: Record<string, number> = {};
+    for (const e of stateful) { init[e.id] = e.states!.initial; entered[e.id] = 0; }
+    entry = { states: [init], entered: [entered] };
+    stateCache.set(key, entry);
+  }
+  const need = Math.min(Math.max(0, Math.floor(Math.max(0, t) / STATE_STEP + 1e-9)), 36_000);
+  const data = dataReader(frame.data);
+  while (entry.states.length <= need) {
+    const prevIdx = entry.states.length - 1;
+    const tau = entry.states.length * STATE_STEP;
+    const prev = entry.states[prevIdx], prevEntered = entry.entered[prevIdx];
+    const readSt = stateReader(prev, frame);
+    const stepValues: Record<string, Var> = { ...others, [TIME]: tau };
+    // Apply state-conditioned offline overrides for this tick's routing.
+    const tickOffline = new Set(baseOffline);
+    for (const e of frame.elements) {
+      if (!e.overrides) continue;
+      for (const o of e.overrides) {
+        if (o.offline === true && mentionsState(o.when) && !mentionsMetric(o.when)
+          && holds(o.when, stepValues, null, data, (tgt) => readSt(tgt, e.id))) {
+          tickOffline.add(e.id);
+        }
+      }
+    }
+    const { metrics } = flowFrameCore(flows, frame, tau, stepValues, tickOffline, null, {}, false);
+    const mLookup = metricLookup(metrics, frame);
+    const next: Record<string, string> = { ...prev };
+    const nextEntered: Record<string, number> = { ...prevEntered };
+    for (const e of stateful) {
+      const cur = prev[e.id], since = tau - (prevEntered[e.id] ?? 0);
+      for (const r of e.states!.rules) {
+        if (r.from !== null && r.from !== cur) continue;
+        if (r.after !== null && since + 1e-9 < r.after) continue;
+        if (r.when !== null && !holds(r.when, stepValues, (m) => mLookup(m, e.id), data, (tgt) => readSt(tgt, e.id))) continue;
+        if (r.to !== cur) { next[e.id] = r.to; nextEntered[e.id] = tau; }
+        break;
+      }
+    }
+    entry.states.push(next);
+    entry.entered.push(nextEntered);
+  }
+  return entry.states[need];
+}
+
 /** The packets the page's flows draw in `frame` (the page posed at `t`), with these values (null: every flow runs),
- * and the frame's metrics. `since` is the seconds since the page's state last changed
- * (null: `t`), and `carried` how much each flow's queue held at that moment: since then a queue grows by its
- * backlog, or drains at the room its way on has left. */
+ * the frame's metrics, crowd `.path` elements, and resolved autonomous element states (ADRs 0003, 0009). */
 export function flowFrame(flows: Flow[] | null, frame: Page, t: number, values: Record<string, Var> | null,
   offline: Set<string> = new Set(), sinceChange: number | null = null,
-  carried: Record<string, number> = {}): { packets: Element[]; metrics: FrameMetrics; routes: Map<string, FlowRoute[]> } {
+  carried: Record<string, number> = {}): {
+    packets: Element[]; crowds: Element[]; metrics: FrameMetrics; routes: Map<string, FlowRoute[]>;
+    states: Record<string, string>;
+  } {
+  const states = resolveElementStates(flows, frame, t, values, offline);
+  let effectiveOffline = offline;
+  if (values !== null && Object.keys(states).length > 0) {
+    const data = dataReader(frame.data);
+    const readSt = stateReader(states, frame);
+    const extra = new Set(offline);
+    for (const e of frame.elements) {
+      if (!e.overrides) continue;
+      for (const o of e.overrides) {
+        if (o.offline === true && mentionsState(o.when) && !mentionsMetric(o.when)
+          && holds(o.when, values, null, data, (tgt) => readSt(tgt, e.id))) {
+          extra.add(e.id);
+        }
+      }
+    }
+    effectiveOffline = extra;
+  }
+  const out = flowFrameCore(flows, frame, t, values, effectiveOffline, sinceChange, carried, true);
+  return { ...out, states };
+}
+
+function flowFrameCore(flows: Flow[] | null, frame: Page, t: number, values: Record<string, Var> | null,
+  offline: Set<string>, sinceChange: number | null, carried: Record<string, number>,
+  emitVisuals: boolean): { packets: Element[]; crowds: Element[]; metrics: FrameMetrics; routes: Map<string, FlowRoute[]> } {
+  const data = dataReader(frame.data);
   const since = Math.max(0, Math.min(sinceChange ?? t, 1e6));
   const byID = indexOf(frame);
   // Each connector's line, traced once however many ways go along it.
@@ -148,7 +255,7 @@ export function flowFrame(flows: Flow[] | null, frame: Page, t: number, values: 
     metrics.elements.set(e.id, { throughput: 0, load: null, delay: e.kind !== "connector" ? delayOf(e) : 0, backlog: 0, inFlight: 0, depth: 0 });
   }
   // Each flow's destinations as its overrides set them now.
-  const list = (flows ?? []).map((f) => { const to = targetsIn(f, values); return to === f.to ? f : { ...f, to }; });
+  const list = (flows ?? []).map((f) => { const to = targetsIn(f, values, data); return to === f.to ? f : { ...f, to }; });
   // Room left on everything with a capacity.
   const room = new Map<string, number>();
   for (const e of frame.elements) {
@@ -213,11 +320,17 @@ export function flowFrame(flows: Flow[] | null, frame: Page, t: number, values: 
   for (const flow of list) { const n = leaving.get(flow.from) ?? 0; turn.push(n); leaving.set(flow.from, n + 1); }
   // A volume that changes with time is measured at its start, so the page's packets don't change spacing as it plays.
   const atStart = values !== null && values[TIME] !== undefined ? { ...values, [TIME]: 0 } : values;
-  const biggest = list.length > 0 ? Math.max(...list.map((f) => volumeIn(f.volume, atStart)), TINY) : 1;
+  const biggest = list.length > 0 ? Math.max(...list.map((f) => volumeIn(f.volume, atStart, data)), TINY) : 1;
   const packets: Element[] = [];
+  const crowdDots = new Map<string, { color: RGBA; layerID: string; dots: { x: number; y: number; r: number }[] }>();
+  const addCrowdDot = (flow: Flow, layerID: string, x: number, y: number, r: number) => {
+    let g = crowdDots.get(flow.id);
+    if (!g) { g = { color: flow.color ?? DEFAULT_COLOR, layerID, dots: [] }; crowdDots.set(flow.id, g); }
+    if (g.dots.length < 180) g.dots.push({ x, y, r });
+  };
   const waitingBy = new Map<string, [string, number][]>();
   const everyOf = (flow: Flow) =>
-    Math.min(Math.max(clamp(flow.every, DEFAULT_EVERY, 0.05, 60) * biggest / Math.max(amountIn(flow, values), TINY), 0.05), 60);
+    Math.min(Math.max(clamp(flow.every, DEFAULT_EVERY, 0.05, 60) * biggest / Math.max(amountIn(flow, values, data), TINY), 0.05), 60);
 
   // The cheapest ways from a source, ignoring capacity, are the same for every flow leaving it.
   const bases = new Map<string, FlowTree | null>();
@@ -226,12 +339,12 @@ export function flowFrame(flows: Flow[] | null, frame: Page, t: number, values: 
     return bases.get(from)!;
   };
   for (const [i, flow] of list.entries()) {
-    if (flow.when !== null && values !== null && !holds(flow.when, values)) continue;
+    if (flow.when !== null && values !== null && !holds(flow.when, values, null, data)) continue;
     const source = byID.get(flow.from);
     const base = source ? baseTree(flow.from) : null;
     routes.set(flow.id, []);
     if (!source || !base) continue;
-    const volume = amountIn(flow, values);
+    const volume = amountIn(flow, values, data);
     const fm: FlowMetrics = { volume, placed: 0, backlog: 0, backup: 0, transit: null };
     const placements: Placement[] = [];
     const waiting: [string, number][] = [];
@@ -300,8 +413,11 @@ export function flowFrame(flows: Flow[] | null, frame: Page, t: number, values: 
     fm.backup = volume > TINY ? Math.max(0, (volume - reachedFirst) / volume) : 0;
 
     // Packets: dealt across the placements by their share of the volume.
-    const every = everyOf(flow);
-    const speed = clamp(flow.speed, DEFAULT_SPEED, 1, 10000), size = clamp(flow.size, DEFAULT_SIZE, 2, 200);
+    const isCrowd = flow.style === "crowd";
+    const every = isCrowd ? Math.max(0.05, everyOf(flow) / 4) : everyOf(flow);
+    const speed = clamp(flow.speed, DEFAULT_SPEED, 1, 10000);
+    const size = isCrowd ? clamp(flow.size, 5, 2, 16) : clamp(flow.size, DEFAULT_SIZE, 2, 200);
+    const ribbon = clamp(flow.width ?? null, 18, 0, 120);
     const phase = (turn[i] / leaving.get(flow.from)!) * every;
     const color = flow.color ?? DEFAULT_COLOR;
     const cumulative: number[] = [];
@@ -312,14 +428,14 @@ export function flowFrame(flows: Flow[] | null, frame: Page, t: number, values: 
     // A flow whose volume changes as the page plays sends its packets at the rate of the moment (ADR 0008): packet k
     // leaves when the packets sent since the start reach k, so the ones on their way stay put as the rate changes.
     let leftAt: ((k: number) => number) | null = null, sentNow = 0;
-    if (values !== null && values[TIME] !== undefined && timeVarying(flow)) {
-      const base = clamp(flow.every, DEFAULT_EVERY, 0.05, 60) * biggest;
+    if (emitVisuals && values !== null && values[TIME] !== undefined && timeVarying(flow)) {
+      const base = clamp(flow.every, DEFAULT_EVERY, 0.05, 60) * biggest / (isCrowd ? 4 : 1);
       const rate = (tau: number) => {
-        const v = amountIn(flow, { ...values, [TIME]: tau });
-        return v > TINY ? Math.min(v / base, 20) : 0;
+        const v = amountIn(flow, { ...values, [TIME]: tau }, data);
+        return v > TINY ? Math.min(v / base, isCrowd ? 40 : 20) : 0;
       };
       const others = Object.fromEntries(Object.entries(values).filter(([k]) => k !== TIME));
-      const sums = sentBy(JSON.stringify([flow.id, flow.volume, flow.overrides ?? null, base, others]), t, rate);
+      const sums = sentBy(JSON.stringify([flow.id, flow.volume, flow.overrides ?? null, frame.data ?? null, base, others]), t, rate);
       const shift = turn[i] / leaving.get(flow.from)!;
       const sentAt = (tau: number) => {
         const n = Math.min(Math.floor(tau / STEP), sums.length - 2), u = (tau - n * STEP) / STEP;
@@ -339,6 +455,7 @@ export function flowFrame(flows: Flow[] | null, frame: Page, t: number, values: 
       if (!w) return;
       const travel = w.length / speed + w.inside.reduce((s, x) => s + x[2], 0);
       if (!p.waits) transitSum += travel * p.amount;
+      if (!emitVisuals) return;
       let lo = Math.ceil((t - phase - travel) / every);
       let hi = Math.floor((t - phase) / every);
       if (leftAt) {
@@ -351,12 +468,22 @@ export function flowFrame(flows: Flow[] | null, frame: Page, t: number, values: 
       const dealt = (c: number, k: number) => Math.floor((k + 1) * c) - Math.floor(k * c);
       for (let k = Math.max(lo, hi - 3999); k <= hi; k++) {
         if (dealt(upTo, k) - dealt(below, k) !== 1) continue;
-        const d = along(w, leftAt ? t - leftAt(k) : t - k * every - phase, speed);
+        const speedJitter = isCrowd ? 1 + ((scatter(k * 73 + i * 19 + 7) / 0xffffffff) - 0.5) * 0.16 : 1;
+        const d = along(w, leftAt ? t - leftAt(k) : t - k * every - phase, speed * speedJitter);
         if (d === null) continue;
         const s = w.stretches.find(([, a, b]) => d >= a && d <= b);
         if (s) bump(s[0], (m) => { m.inFlight += 1; });
         const pt = w.line.point(d / w.length);
-        packets.push(packet(packetID(flow.id, k), pt.x - size / 2, pt.y - size / 2, size, color, source.layerID));
+        if (isCrowd) {
+          const p0 = w.line.point(Math.max(0, (d - 1) / w.length));
+          const p1 = w.line.point(Math.min(1, (d + 1) / w.length));
+          const len = Math.hypot(p1.x - p0.x, p1.y - p0.y) || 1;
+          const nx = -(p1.y - p0.y) / len, ny = (p1.x - p0.x) / len;
+          const lat = ((scatter(k * 31 + i * 13 + 3) / 0xffffffff) - 0.5) * ribbon;
+          addCrowdDot(flow, source.layerID, pt.x + nx * lat, pt.y + ny * lat, size / 2);
+        } else {
+          packets.push(packet(packetID(flow.id, k), pt.x - size / 2, pt.y - size / 2, size, color, source.layerID));
+        }
       }
     });
     fm.transit = fm.placed > TINY ? transitSum / fm.placed : null;
@@ -377,10 +504,12 @@ export function flowFrame(flows: Flow[] | null, frame: Page, t: number, values: 
       if (c !== undefined && c > TINY && !shapes.includes(e.id)) shapes.push(e.id);
     }
     if (shapes.length === 0) continue;
-    const volume = amountIn(flow, values);
+    const volume = amountIn(flow, values, data);
+    const isCrowd = flow.style === "crowd";
     const every = everyOf(flow);
     const unit = every * Math.max(volume, TINY);
-    const speed = clamp(flow.speed, DEFAULT_SPEED, 1, 10000), size = clamp(flow.size, DEFAULT_SIZE, 2, 200);
+    const speed = clamp(flow.speed, DEFAULT_SPEED, 1, 10000);
+    const size = isCrowd ? clamp(flow.size, 5, 2, 16) : clamp(flow.size, DEFAULT_SIZE, 2, 200);
     const color = flow.color ?? DEFAULT_COLOR;
     shapes.forEach((at, j) => {
       const shape = byID.get(at);
@@ -437,14 +566,26 @@ export function flowFrame(flows: Flow[] | null, frame: Page, t: number, values: 
       if (!(depth > TINY || backlog > TINY)) return;
       bump(at, (m) => { m.depth += depth; });
       if (depth > TINY) metrics.carry[queueKey(at, flow.id)] = depth;
-      const n = Math.min(Math.max(Math.ceil(depth / unit - 1e-9), 1), 30);
-      const rows = Math.trunc((n + 9) / 10);
-      const base = piles.get(at) ?? 0;
-      piles.set(at, base + rows);
-      for (let q = 0; q < n; q++) {
-        const cx = shape.x + 2 + size / 2 + (q % 10) * (size + 3);
-        const cy = shape.y - 4 - size / 2 - (base + Math.trunc(q / 10)) * (size + 3);
-        packets.push(packet(packetID(flow.id, 2 ** 39 + j * 64 + q), cx - size / 2, cy - size / 2, size, color, layer));
+      if (!emitVisuals) return;
+      if (isCrowd) {
+        const n = Math.min(Math.max(Math.ceil((depth / unit) * 3 - 1e-9), 1), 60);
+        const pad = Math.min(8, shape.width * 0.12, shape.height * 0.12);
+        const rw = Math.max(1, shape.width - 2 * pad), rh = Math.max(1, shape.height - 2 * pad);
+        for (let q = 0; q < n; q++) {
+          const rx = shape.x + pad + (scatter(q * 41 + j * 17 + 5) / 0xffffffff) * rw;
+          const ry = shape.y + pad + (scatter(q * 67 + j * 29 + 11) / 0xffffffff) * rh;
+          addCrowdDot(flow, layer, rx, ry, size / 2);
+        }
+      } else {
+        const n = Math.min(Math.max(Math.ceil(depth / unit - 1e-9), 1), 30);
+        const rows = Math.trunc((n + 9) / 10);
+        const base = piles.get(at) ?? 0;
+        piles.set(at, base + rows);
+        for (let q = 0; q < n; q++) {
+          const cx = shape.x + 2 + size / 2 + (q % 10) * (size + 3);
+          const cy = shape.y - 4 - size / 2 - (base + Math.trunc(q / 10)) * (size + 3);
+          packets.push(packet(packetID(flow.id, 2 ** 39 + j * 64 + q), cx - size / 2, cy - size / 2, size, color, layer));
+        }
       }
     });
   }
@@ -454,7 +595,44 @@ export function flowFrame(flows: Flow[] | null, frame: Page, t: number, values: 
     if (c === null || !Number.isFinite(c) || !m) continue;
     m.load = c > 0 ? m.throughput / c : 1;
   }
-  return { packets, metrics, routes };
+  const crowds: Element[] = [];
+  if (emitVisuals) {
+    for (const [flowId, g] of crowdDots) {
+      if (g.dots.length === 0) continue;
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const d of g.dots) {
+        if (d.x - d.r < minX) minX = d.x - d.r;
+        if (d.y - d.r < minY) minY = d.y - d.r;
+        if (d.x + d.r > maxX) maxX = d.x + d.r;
+        if (d.y + d.r > maxY) maxY = d.y + d.r;
+      }
+      const bw = Math.max(maxX - minX, 1), bh = Math.max(maxY - minY, 1);
+      const kappa = 0.5522847498;
+      const subpaths: PathSubpath[] = g.dots.map((d) => {
+        const cx = d.x - minX, cy = d.y - minY, r = d.r, k = r * kappa;
+        return {
+          closed: true,
+          coords: [
+            (cx + r) / bw, cy / bh,
+            (cx + r) / bw, (cy + k) / bh, (cx + k) / bw, (cy + r) / bh, cx / bw, (cy + r) / bh,
+            (cx - k) / bw, (cy + r) / bh, (cx - r) / bw, (cy + k) / bh, (cx - r) / bw, cy / bh,
+            (cx - r) / bw, (cy - k) / bh, (cx - k) / bw, (cy - r) / bh, cx / bw, (cy - r) / bh,
+            (cx + k) / bw, (cy - r) / bh, (cx + r) / bw, (cy - k) / bh, (cx + r) / bw, cy / bh,
+          ],
+        };
+      });
+      crowds.push({
+        ...BLANK,
+        id: packetID(flowId, 0),
+        kind: "path",
+        layerID: g.layerID,
+        x: minX, y: minY, width: bw, height: bh,
+        style: style(g.color, g.color, 0.5),
+        subpaths,
+      });
+    }
+  }
+  return { packets, crowds, metrics, routes };
 }
 
 const BLANK: Omit<Element, "id" | "kind" | "layerID" | "x" | "y" | "width" | "height" | "style"> = {
@@ -488,51 +666,129 @@ export function metricLookup(m: FrameMetrics, frame: Page): (t: MetricTerm, own:
   };
 }
 
-/** What finishing does to one element: which of its overrides that compare metrics hold (their looks apply, in
- * order), and, for a gauge, the reading it shows. */
-export interface Finish { applied: number[]; gauge: Reading | null }
-/** What a gauge shows: its reading (eased), the reading it is easing to, and what each flow brings to its target. */
-export interface Reading { value: number | null; settled?: number | null; shares?: [string, number][] }
+/** What finishing does to one element: which of its overrides that compare metrics or element states hold (their
+ * looks apply, in order), optional text after `{state}` substitution, and, for a gauge, the reading it shows. */
+export interface Finish { applied: number[]; text?: string | null; gauge: Reading | null }
+/** What a gauge shows: its reading (eased), the reading it is easing to, flow shares (slots), and history (line/area). */
+export interface Reading {
+  value: number | null;
+  settled?: number | null;
+  shares?: [string, number][];
+  /** Sampled `[u, value]` points for `line` / `area` gauges (`u` in `0...1` along the timeline). */
+  history?: [number, number][];
+  /** Stable Y-axis ceiling across the full timeline for `line` / `area` gauges. */
+  yMax?: number;
+}
 
-/** For each of `elements`, the overrides that compare metrics that hold and the reading a gauge shows (easing, over
- * `GAUGE_EASE` seconds since the state changed, from its reading then, `carried`); with no values ("all", the
- * editor), nothing. The readings come back to carry over. */
+/** Samples a `line`/`area` gauge's history from `0` to `t` over `duration`. */
+function sampleHistory(g: Gauge, frame: Page, t: number, duration: number,
+  values: Record<string, Var> | null, offline: Set<string>): { history: [number, number][]; yMax: number } {
+  const dur = Math.max(duration, t, 1);
+  const upTo = Math.min(Math.max(t, 0), dur);
+  const history: [number, number][] = [];
+  let peak = 0;
+  if (g.series) {
+    const dot = g.series.indexOf(".");
+    const table = dot > 0 ? frame.data?.[g.series.slice(0, dot)] : null;
+    const col = table ? table.columns.indexOf(g.series.slice(dot + 1)) : -1;
+    if (table && col >= 0 && table.rows.length > 0) {
+      for (const r of table.rows) if (r[col] > peak) peak = r[col];
+      const steps = 48;
+      for (let i = 0; i <= steps; i++) {
+        const tau = (i / steps) * upTo;
+        const v = lookupData(frame.data, g.series, tau, false);
+        if (v !== null && Number.isFinite(v)) history.push([tau / dur, v]);
+      }
+      if (upTo === 0 && history.length > 0) history.length = 1;
+    }
+    const yMax = g.max ?? (peak > 0 ? peak : 1);
+    return { history, yMax };
+  }
+  const steps = 32;
+  const others = values ? Object.fromEntries(Object.entries(values).filter(([k]) => k !== TIME)) : null;
+  for (let i = 0; i <= steps; i++) {
+    const tau = (i / steps) * dur;
+    const stepVals = others ? { ...others, [TIME]: tau } : null;
+    const { metrics } = flowFrame(frame.flows, frame, tau, stepVals, offline, null, {});
+    const v = metricValue(metrics, g.metric, g.of);
+    if (v !== null && Number.isFinite(v)) {
+      if (v > peak) peak = v;
+      if (tau <= upTo + 1e-6) history.push([tau / dur, v]);
+    }
+  }
+  if (upTo > 0 && (history.length === 0 || history[history.length - 1][0] < upTo / dur - 1e-4)) {
+    const { metrics } = flowFrame(frame.flows, frame, upTo, values, offline, null, {});
+    const v = metricValue(metrics, g.metric, g.of);
+    if (v !== null && Number.isFinite(v)) { if (v > peak) peak = v; history.push([upTo / dur, v]); }
+  }
+  const target = frame.elements.find((x) => x.id === g.of);
+  const yMax = g.max ?? (g.metric === "load" || g.metric === "backup" ? Math.max(1, peak) : target?.capacity ?? (peak > 0 ? peak : 1));
+  return { history, yMax };
+}
+
+/** For each of `elements`, the overrides that compare metrics or element states that hold and the reading a gauge shows
+ * (easing, over `GAUGE_EASE` seconds since the state changed, from its reading then, `carried`); with no values ("all",
+ * the editor), nothing. The readings come back to carry over. */
 export function finishPlan(elements: Element[], metrics: FrameMetrics, values: Record<string, Var> | null,
-  frame: Page, since = Infinity, carried: Record<string, number> = {}): { plan: Finish[]; readings: Record<string, number> } {
+  frame: Page, since = Infinity, carried: Record<string, number> = {},
+  t = 0, duration = 0, elemStates: Record<string, string> = {}, offline: Set<string> = new Set()): { plan: Finish[]; readings: Record<string, number> } {
   const lookup = metricLookup(metrics, frame);
+  const data = dataReader(frame.data);
+  const readSt = stateReader(elemStates, frame);
+  const hasStates = Object.keys(elemStates).length > 0;
   const plan: Finish[] = [], readings: Record<string, number> = {};
   for (const e of elements) {
     const applied: number[] = [];
     if (values !== null && e.overrides) {
       e.overrides.forEach((o, k) => {
-        if (mentionsMetric(o.when) && holds(o.when, values, (m) => lookup(m, e.id))) applied.push(k);
+        if ((mentionsMetric(o.when) || mentionsState(o.when))
+          && holds(o.when, values, (m) => lookup(m, e.id), data, (tgt) => readSt(tgt, e.id))) {
+          applied.push(k);
+        }
       });
+    }
+    let text: string | null = null;
+    if (values !== null && hasStates) {
+      let baseText = e.text;
+      for (const k of applied) if (e.overrides![k].text !== null) baseText = e.overrides![k].text;
+      if (baseText && baseText.includes("{state")) {
+        const filled = filling(baseText, values, data, null, null, (tgt) => readSt(tgt, e.id));
+        if (filled !== baseText) text = filled;
+      }
     }
     // The editor ("all", no values) edits the gauge itself, a rectangle.
     const g = values === null ? null : e.gauge;
-    if (!g) { plan.push({ applied, gauge: null }); continue; }
-    const settled = metricValue(metrics, g.metric, g.of);
+    if (!g) { plan.push({ applied, text, gauge: null }); continue; }
+    const settled = g.series ? lookupData(frame.data, g.series, t, false) : metricValue(metrics, g.metric, g.of);
     let shown = settled;
     const then = carried[gaugeKey(e.id)];
-    if (shown !== null && then !== undefined && g.metric !== "depth" && g.metric !== "inFlight" && since < GAUGE_EASE) {
+    if (shown !== null && then !== undefined && !g.series && g.metric !== "depth" && g.metric !== "inFlight"
+      && g.style !== "line" && g.style !== "area" && since < GAUGE_EASE) {
       const f = Math.max(0, since / GAUGE_EASE), smooth = f * f * (3 - 2 * f);
       shown = then + (shown - then) * smooth;
     }
     if (shown !== null) readings[gaugeKey(e.id)] = shown;
     const shares = g.style === "slots" ? [...(metrics.byFlow.get(g.of) ?? new Map<string, number>())] : undefined;
-    plan.push({ applied, gauge: { value: shown, settled, shares } });
+    if (g.style === "line" || g.style === "area") {
+      const { history, yMax } = sampleHistory(g, frame, t, duration, values, offline);
+      plan.push({ applied, text, gauge: { value: shown, settled, shares, history, yMax } });
+    } else {
+      plan.push({ applied, text, gauge: { value: shown, settled, shares } });
+    }
   }
   return { plan, readings };
 }
 
-/** `elements` with the looks of overrides that compare metrics applied, and gauges drawn as plain elements; with
- * no values ("all", the editor), both are left as they are (`finishPlan`). */
+/** `elements` with the looks of overrides that compare metrics or element states applied, and gauges drawn as plain
+ * elements; with no values ("all", the editor), both are left as they are (`finishPlan`). */
 export function finishing(elements: Element[], metrics: FrameMetrics, values: Record<string, Var> | null,
-  frame: Page, flows: Flow[], since = Infinity, carried: Record<string, number> = {}): { elements: Element[]; readings: Record<string, number> } {
-  const { plan, readings } = finishPlan(elements, metrics, values, frame, since, carried);
+  frame: Page, flows: Flow[], since = Infinity, carried: Record<string, number> = {},
+  t = 0, duration = 0, elemStates: Record<string, string> = {}, offline: Set<string> = new Set()): { elements: Element[]; readings: Record<string, number> } {
+  const { plan, readings } = finishPlan(elements, metrics, values, frame, since, carried, t, duration, elemStates, offline);
   const out: Element[] = [];
   elements.forEach((e, i) => {
     for (const k of plan[i].applied) e = applyOverride(looksOnly(e.overrides![k]), e);
+    if (plan[i].text != null) e = { ...e, text: plan[i].text! };
     const g = plan[i].gauge;
     if (g && e.gauge) out.push(...gauge(e, e.gauge, g.value, frame, flows, g)); else out.push(e);
   });
@@ -589,8 +845,12 @@ export function gauge(e: Element, g: Gauge, value: number | null, frame: Page, f
   if (value === null) color = GAUGE_GRAY;
   let name = g.label;
   if (name === null) {
-    const what = target ? (target.text !== null ? target.text.split("\n")[0] : target.anchor) : null;
-    name = `${g.metric} ${what ?? (flows.some((f) => f.id === g.of) ? "flow" : "?")}`;
+    if (g.series) {
+      name = g.series;
+    } else {
+      const what = target ? (target.text !== null ? target.text.split("\n")[0] : target.anchor) : null;
+      name = `${g.metric} ${what ?? (flows.some((f) => f.id === g.of) ? "flow" : "?")}`;
+    }
   }
   const kind = g.style ?? "number";
   const w = Math.max(e.width, 1), h = Math.max(e.height, 1);
@@ -645,6 +905,60 @@ export function gauge(e: Element, g: Gauge, value: number | null, frame: Page, f
     const scale = load ? squares / Math.max(full, TINY) : 1;
     const scaled = (v: number | null | undefined) => (v === null || v === undefined ? v ?? null : v * scale);
     slots(w, h, squares, scaled(value), reading && { ...reading, settled: scaled(reading.settled) }, color, flows, box, back, parts, part, g.metric);
+  } else if (kind === "line" || kind === "area") {
+    const readingText = grouped(formatted(g.metric, value));
+    back.text = [name, readingText].filter((x) => x).join(" · ");
+    const across = back.text.length * 0.56 * back.style.fontSize;
+    if (across > w - 12) back.style.fontSize = Math.max(8, Math.floor(((w - 12) / (back.text.length * 0.56)) * 10) / 10);
+    const band = Math.min(back.style.fontSize * 1.5 + 6, h * 0.34);
+    back.labelRect = { x: 0, y: 0, width: 1, height: band / h };
+    const inset = Math.min(10, w * 0.06);
+    const px = inset, py = band + 2, pw = Math.max(w - 2 * inset, 1), ph = Math.max(h - py - inset, 1);
+    const yMax = Math.max(reading?.yMax ?? full, TINY);
+    const ptAt = (u: number, v: number): Point => ({
+      x: px + Math.min(Math.max(u, 0), 1) * pw,
+      y: py + ph - Math.min(Math.max(v / yMax, 0), 1) * ph,
+    });
+    let pid = 1;
+    // Baseline axis.
+    parts.push(part(pid++, [{ closed: false, coords: line({ x: px, y: py + ph }, { x: px + pw, y: py + ph }) }], GAUGE_TRACK, null, 1));
+    // Optional warn/alarm threshold guides.
+    if (warn !== null && warn > 0 && warn <= yMax) {
+      const wy = ptAt(0, warn).y;
+      parts.push(part(pid++, [{ closed: false, coords: line({ x: px, y: wy }, { x: px + pw, y: wy }) }], { ...GAUGE_AMBER, a: 0.35 }, null, 1));
+    }
+    if (alarm !== null && alarm > 0 && alarm <= yMax) {
+      const ay = ptAt(0, alarm).y;
+      parts.push(part(pid++, [{ closed: false, coords: line({ x: px, y: ay }, { x: px + pw, y: ay }) }], { ...GAUGE_RED, a: 0.35 }, null, 1));
+    }
+    const pts = (reading?.history ?? []).map(([u, v]) => ptAt(u, v));
+    if (pts.length >= 2) {
+      let curve = line(pts[0], pts[1]);
+      for (let k = 1; k + 1 < pts.length; k++) curve = curve.concat(line(pts[k], pts[k + 1]).slice(2));
+      if (kind === "area") {
+        const last = pts[pts.length - 1], first = pts[0];
+        let areaCoords = curve
+          .concat(line(last, { x: last.x, y: py + ph }).slice(2))
+          .concat(line({ x: last.x, y: py + ph }, { x: first.x, y: py + ph }).slice(2))
+          .concat(line({ x: first.x, y: py + ph }, first).slice(2));
+        parts.push(part(pid++, [{ closed: true, coords: areaCoords }], { ...color, a: 0 }, { ...color, a: 0.18 }, 0.5));
+      }
+      parts.push(part(pid++, [{ closed: false, coords: curve }], color, null, 2));
+    }
+    if (pts.length >= 1) {
+      const tip = pts[pts.length - 1], r = 3.5, k = r * 0.5522847498;
+      const dot: PathSubpath = {
+        closed: true,
+        coords: [
+          (tip.x + r) / w, tip.y / h,
+          (tip.x + r) / w, (tip.y + k) / h, (tip.x + k) / w, (tip.y + r) / h, tip.x / w, (tip.y + r) / h,
+          (tip.x - k) / w, (tip.y + r) / h, (tip.x - r) / w, (tip.y + k) / h, (tip.x - r) / w, tip.y / h,
+          (tip.x - r) / w, (tip.y - k) / h, (tip.x - k) / w, (tip.y - r) / h, tip.x / w, (tip.y - r) / h,
+          (tip.x + k) / w, (tip.y - r) / h, (tip.x + r) / w, (tip.y - k) / h, (tip.x + r) / w, tip.y / h,
+        ],
+      };
+      parts.push(part(pid++, [dot], color, color, 0.5));
+    }
   } else {
     back.labelRect = { x: 0, y: 0.54, width: 1, height: 0.46 };
     const radius = Math.min(w * 0.38, h * 0.4), center = { x: w / 2, y: h * 0.5 };

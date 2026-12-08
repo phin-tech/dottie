@@ -9,12 +9,12 @@ import {
 } from "./model.ts";
 import { Polyline, roundHalfAway, type Point, type Rect } from "./path.ts";
 import { boiled } from "./rng.ts";
-import { activeOverrides, applyOverride, type StateChoice, stateHidden, stateValues, timed } from "./state.ts";
+import { activeMarker, activeOverrides, applyOverride, dataReader, mentionsMetric, mentionsState, type StateChoice, stateHidden, stateValues, timed } from "./state.ts";
 import { emptyMetrics, finishing, flowFrame, type FrameMetrics } from "./measure.ts";
-import { mentionsMetric } from "./state.ts";
+import { packetID } from "./flows.ts";
 import { expandingSymbols } from "./symbols.ts";
 import { dashPattern, outline } from "./shapes.ts";
-import { filling } from "./expression.ts";
+import { evaluate, filling, num as exprNum, parseExpr, type Var } from "./expression.ts";
 
 export function applyEase(ease: Ease, u: number): number {
   switch (ease) {
@@ -243,18 +243,23 @@ export function posedWithMetrics(page: Page, t: number, state: StateChoice = "in
   state = timed(page, state, t);
   const off = stateHidden(page, state);
   const values = stateValues(page, state);
+  const data = dataReader(page.data);
   const active = new Map<string, StateOverride[]>();
   for (const e of page.elements) {
-    const o = activeOverrides(e, values);
+    const o = activeOverrides(e, values, data);
     if (o.length > 0) active.set(e.id, o);
   }
   const flowing = (page.flows ?? []).length > 0;
-  // Gauges and overrides comparing metrics need the frame's metrics, even on a page that doesn't move.
-  const measuring = flowing || page.elements.some((e) => e.gauge || (e.overrides ?? []).some((o) => mentionsMetric(o.when)));
-  // Text showing a variable's value, like "{count} left" (ADR 0007).
-  const fills = values !== null && Object.keys(values).length > 0
+  // Gauges, autonomous states, and overrides comparing metrics/states need the simulation.
+  const measuring = flowing || page.elements.some((e) => e.gauge || e.states
+    || (e.overrides ?? []).some((o) => mentionsMetric(o.when) || mentionsState(o.when)));
+  const marker = activeMarker(page, clampTime(t));
+  // Text showing a variable's value, data series, or scene caption (ADRs 0007, 0009).
+  const fills = values !== null && (Object.keys(values).length > 0 || data !== null || marker !== null)
     && page.elements.some((e) => e.text?.includes("{") || (e.overrides ?? []).some((o) => o.text?.includes("{")));
-  const timeline = page.timeline ?? (off.size === 0 && active.size === 0 && !measuring && !fills ? null : EMPTY_TIMELINE);
+  const focusing = values !== null && (marker?.focus?.length ?? 0) > 0;
+  const repeating = values !== null && page.elements.some((e) => e.repeat != null);
+  const timeline = page.timeline ?? (off.size === 0 && active.size === 0 && !measuring && !fills && !focusing && !repeating ? null : EMPTY_TIMELINE);
   if (!timeline) return { frame: page, metrics: emptyMetrics() };
   t = clampTime(t);
   const tracks = trackMap(timeline);
@@ -292,7 +297,10 @@ export function posedWithMetrics(page: Page, t: number, state: StateChoice = "in
     const track = tracks.get(e.id);
     let out = track ? applyTrack(track, e, t) : e;
     for (const o of active.get(e.id) ?? []) out = applyOverride(o, out);
-    if (fills && values && out.text) { const text = filling(out.text, values); if (text !== out.text) out = { ...out, text }; }
+    if (fills && !out.repeat && values && out.text) {
+      const text = filling(out.text, values, data, marker?.name ?? null, marker?.caption ?? null);
+      if (text !== out.text) out = { ...out, text };
+    }
     // Overrides that hold together: the tightest capacity and the longest delay win, whatever their order.
     const list = active.get(e.id);
     if (list) {
@@ -337,6 +345,84 @@ export function posedWithMetrics(page: Page, t: number, state: StateChoice = "in
     return pinned;
   });
   elements = elements.filter((e) => !gone.has(e.id));
+  // Repeated shapes (ADR 0009): expand prototype elements from a data table or count.
+  const expandedFocus = new Set<string>();
+  if (repeating && values) {
+    const focusSet = new Set(marker?.focus ?? []);
+    const expanded: Element[] = [];
+    for (const e of elements) {
+      const rep = e.repeat;
+      if (!rep) { expanded.push(e); continue; }
+      const table = rep.data ? page.data?.[rep.data] ?? null : null;
+      const n = rep.data !== null ? Math.min(table?.rows.length ?? 0, 200)
+        : Math.min(Math.max(rep.count ?? 0, 0), 200);
+      const gap = rep.gap ?? 16;
+      const cols = Math.max(1, rep.columns ?? 4);
+      const isFocused = focusSet.has(e.id) || (e.containerID != null && focusSet.has(e.containerID));
+      for (let i = 0; i < n; i++) {
+        const rowVars: Record<string, Var> = { ...values, index: i, count: n };
+        if (table) {
+          table.columns.forEach((col, c) => { if (c < table.rows[i].length) rowVars[col] = table.rows[i][c]; });
+        }
+        if (rep.when !== null) {
+          const we = parseExpr(rep.when);
+          if (!we) continue;
+          const v = evaluate(we, rowVars, null, data);
+          if (typeof v === "boolean" ? !v : (v === 0 || Number.isNaN(v))) continue;
+        }
+        const item = cloneElement(e);
+        item.id = packetID(e.id, i + 1);
+        item.repeat = null;
+        item.seed = boiled(e.seed, i + 1);
+        if (rep.layout === "row") item.x = e.x + i * (e.width + gap);
+        else if (rep.layout === "column") item.y = e.y + i * (e.height + gap);
+        else if (rep.layout === "grid") {
+          item.x = e.x + (i % cols) * (e.width + gap);
+          item.y = e.y + Math.trunc(i / cols) * (e.height + gap);
+        }
+        const evalNum = (s: string | null): number | null => {
+          if (s === null) return null;
+          const ex = parseExpr(s);
+          if (!ex) return null;
+          const v = exprNum(evaluate(ex, rowVars, null, data));
+          return Number.isFinite(v) ? v : null;
+        };
+        const nx = evalNum(rep.x), ny = evalNum(rep.y), nw = evalNum(rep.width), nh = evalNum(rep.height), no = evalNum(rep.opacity);
+        if (nx !== null) item.x = nx;
+        if (ny !== null) item.y = ny;
+        if (nw !== null) item.width = Math.max(0, nw);
+        if (nh !== null) item.height = Math.max(0, nh);
+        if (no !== null) {
+          const o = Math.min(Math.max(no, 0), 1);
+          item.style.opacity = o >= 1 ? null : o;
+        }
+        if (item.text && item.text.includes("{")) {
+          item.text = filling(item.text, rowVars, data, marker?.name ?? null, marker?.caption ?? null);
+        }
+        if (isFocused) expandedFocus.add(item.id);
+        expanded.push(item);
+      }
+    }
+    elements = expanded;
+  }
+  // Scene focus dimming (ADR 0009): dim elements outside the active scene's focus set.
+  if (focusing && marker?.focus) {
+    const focused = new Set([...marker.focus, ...expandedFocus]);
+    for (const e of elements) if (e.containerID && focused.has(e.containerID)) focused.add(e.id);
+    for (const e of page.elements) if (e.text?.includes("{caption}") || e.text?.includes("{scene}")) focused.add(e.id);
+    for (const e of elements) {
+      const c = e.connector;
+      if (c && c.start.elementID && c.end.elementID && focused.has(c.start.elementID) && focused.has(c.end.elementID)) {
+        focused.add(e.id);
+      }
+    }
+    elements = elements.map((e) => {
+      if (focused.has(e.id)) return e;
+      const dimmed = cloneElement(e);
+      dimmed.style.opacity = (dimmed.style.opacity ?? 1) * 0.2;
+      return dimmed;
+    });
+  }
   // Flows are routed over what is left, and drawn above it; then the looks that compare metrics, and gauges.
   let metrics = emptyMetrics();
   if (measuring) {
@@ -344,9 +430,10 @@ export function posedWithMetrics(page: Page, t: number, state: StateChoice = "in
     const frame: Page = { ...page, elements, timeline: null };
     const out = flowFrame(page.flows, frame, t, values, offline, since, carried);
     metrics = out.metrics;
-    const finished = finishing(elements, out.metrics, values, frame, page.flows ?? [], Math.max(0, Math.min(since ?? t, 1e6)), carried);
+    const finished = finishing(elements, out.metrics, values, frame, page.flows ?? [],
+      Math.max(0, Math.min(since ?? t, 1e6)), carried, t, timeline.duration, out.states, offline);
     Object.assign(metrics.carry, finished.readings);
-    elements = [...finished.elements, ...out.packets];
+    elements = [...finished.elements, ...out.packets, ...out.crowds];
   }
   return { frame: { ...page, elements, timeline: null, flows: measuring ? null : page.flows }, metrics };
 }

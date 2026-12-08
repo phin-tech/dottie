@@ -186,7 +186,15 @@ public struct Marker: Codable, Equatable, Sendable {
     /// A looping scene: the web players don't stop on reaching it, and at its end (the next scene, or the end of
     /// the timeline) go back to its start, so it plays until a click or next/back leaves it. nil stops as usual.
     public var loop: Bool?
-    public init(t: Double, name: String, loop: Bool? = nil) { self.t = t; self.name = name; self.loop = loop == true ? true : nil }
+    /// A sentence stating what this scene beat shows (ADR 0009), substituted into `{caption}` text and shown in the player.
+    public var caption: String?
+    /// Element IDs highlighted during this scene (ADR 0009); everything outside the focus set dims while it plays.
+    public var focus: [UUID]?
+    public init(t: Double, name: String, loop: Bool? = nil, caption: String? = nil, focus: [UUID]? = nil) {
+        self.t = t; self.name = name; self.loop = loop == true ? true : nil
+        self.caption = caption?.isEmpty == true ? nil : caption
+        self.focus = focus?.isEmpty == true ? nil : focus
+    }
 }
 
 /// A page's animation. The page's elements are the base pose; tracks override their properties over time.
@@ -287,10 +295,10 @@ public struct Timeline: Codable, Equatable, Sendable {
     }
 
     /// Adds a scene marker (replacing one at the same time), growing the timeline to fit.
-    public mutating func addMarker(at t: Double, name: String, loop: Bool? = nil) {
+    public mutating func addMarker(at t: Double, name: String, loop: Bool? = nil, caption: String? = nil, focus: [UUID]? = nil) {
         let t = Self.clampTime(t)
         var list = (markers ?? []).filter { abs($0.t - t) >= 1e-6 }
-        list.append(Marker(t: t, name: name, loop: loop))
+        list.append(Marker(t: t, name: name, loop: loop, caption: caption, focus: focus))
         markers = list.sorted { $0.t < $1.t }
         duration = max(duration, t)
     }
@@ -583,15 +591,21 @@ extension DottieDocument {
         let off = stateHidden(state)
         let values = stateValues(state)
         let active = Dictionary(uniqueKeysWithValues: elements.compactMap { e in
-            let o = e.activeOverrides(values)
+            let o = e.activeOverrides(values, data: data)
             return o.isEmpty ? nil : (e.id, o)
         })
         let flowing = !(flows ?? []).isEmpty
-        // Gauges and overrides comparing metrics need the frame's metrics, even on a page that doesn't move.
-        let measuring = flowing || elements.contains { $0.gauge != nil || $0.overrides?.contains { PageState.mentionsMetric($0.when) } == true }
-        // Text showing a variable's value, like "{count} left" (ADR 0007).
-        let filling = values.map { !$0.isEmpty && PageState.fills(elements) } ?? false
-        guard let timeline = timeline ?? (off.isEmpty && active.isEmpty && !measuring && !filling ? nil : Timeline(duration: 0)) else { return (self, FrameMetrics()) }
+        // Gauges, autonomous states, and overrides comparing metrics/states need the simulation.
+        let measuring = flowing || elements.contains {
+            $0.gauge != nil || $0.states != nil
+                || $0.overrides?.contains { PageState.mentionsMetric($0.when) || PageState.mentionsState($0.when) } == true
+        }
+        let activeMarker: Marker? = timeline?.markers?.last { $0.t <= Timeline.clampTime(t) + 1e-6 }
+        // Text showing a variable's value, data series, or scene caption (ADRs 0007, 0009).
+        let filling = values != nil && (!(values ?? [:]).isEmpty || !(data ?? [:]).isEmpty || activeMarker != nil) && PageState.fills(elements)
+        let focusing = values != nil && !(activeMarker?.focus ?? []).isEmpty
+        let repeating = values != nil && elements.contains { $0.repeat != nil }
+        guard let timeline = timeline ?? (off.isEmpty && active.isEmpty && !measuring && !filling && !focusing && !repeating ? nil : Timeline(duration: 0)) else { return (self, FrameMetrics()) }
         let t = Timeline.clampTime(t)
         var copy = self
         copy.timeline = nil   // a frame is a still; resolving it again changes nothing
@@ -623,7 +637,9 @@ extension DottieDocument {
             let e = copy.elements[i]
             if let track = tracks[e.id] { copy.elements[i] = track.apply(to: e, at: t) }
             for o in active[e.id] ?? [] { copy.elements[i] = o.apply(to: copy.elements[i]) }
-            if filling, let values, let text = copy.elements[i].text { copy.elements[i].text = PageState.filling(text, values) }
+            if filling, copy.elements[i].repeat == nil, let values, let text = copy.elements[i].text {
+                copy.elements[i].text = PageState.filling(text, values, data: data, scene: activeMarker?.name, caption: activeMarker?.caption)
+            }
             // Overrides that hold together: the tightest capacity and the longest delay win (ADR 0003), whatever
             // their order, so "half the workers down" still caps a scaled-out pool.
             if let list = active[e.id] {
@@ -661,12 +677,89 @@ extension DottieDocument {
             copy.elements[i].connector!.end = Endpoint(elementID: nil, port: c.end.port, x: b.x, y: b.y)
         }
         copy.elements.removeAll { gone.contains($0.id) }
+        // Repeated shapes (ADR 0009): expand prototype elements from a data table or count.
+        var expandedFocus = Set<UUID>()
+        if repeating, let values {
+            let readData: ((String, Double, Bool) -> Double?)? = data.map { tables in
+                { ref, x, step in DataTable.lookup(ref, in: tables, at: x, step: step) }
+            }
+            let focusSet = Set(activeMarker?.focus ?? [])
+            var expanded: [Element] = []
+            expanded.reserveCapacity(copy.elements.count)
+            for e in copy.elements {
+                guard let rep = e.repeat else { expanded.append(e); continue }
+                let table = rep.data.flatMap { data?[$0] }
+                let n = rep.data != nil ? min(table?.rows.count ?? 0, ElementRepeat.maxCopies)
+                    : min(max(rep.count ?? 0, 0), ElementRepeat.maxCopies)
+                let gap = rep.gap ?? 16
+                let cols = max(1, rep.columns ?? 4)
+                let isFocused = focusSet.contains(e.id) || e.containerID.map(focusSet.contains) == true
+                for i in 0..<n {
+                    var rowVars = values
+                    rowVars["index"] = .number(Double(i))
+                    rowVars["count"] = .number(Double(n))
+                    if let table {
+                        for (c, col) in table.columns.enumerated() where c < table.rows[i].count {
+                            rowVars[col] = .number(table.rows[i][c])
+                        }
+                    }
+                    if let w = rep.when, !PageState.holds(w, in: rowVars, data: data) { continue }
+                    var item = e
+                    item.id = Flow.packetID(e.id, i + 1)
+                    item.repeat = nil
+                    item.seed = Self.boiled(e.seed, UInt32(i + 1))
+                    switch rep.layout {
+                    case .row: item.x = e.x + Double(i) * (e.width + gap)
+                    case .column: item.y = e.y + Double(i) * (e.height + gap)
+                    case .grid:
+                        item.x = e.x + Double(i % cols) * (e.width + gap)
+                        item.y = e.y + Double(i / cols) * (e.height + gap)
+                    case nil: break
+                    }
+                    func evalNum(_ s: String?) -> Double? {
+                        guard let s, let ex = Expr.parse(s) else { return nil }
+                        let v = ex.value(rowVars, data: readData).number
+                        return v.isFinite ? v : nil
+                    }
+                    if let v = evalNum(rep.x) { item.x = v }
+                    if let v = evalNum(rep.y) { item.y = v }
+                    if let v = evalNum(rep.width) { item.width = max(0, v) }
+                    if let v = evalNum(rep.height) { item.height = max(0, v) }
+                    if let v = evalNum(rep.opacity) {
+                        let o = min(max(v, 0), 1)
+                        item.style.opacity = o >= 1 ? nil : o
+                    }
+                    if let text = item.text, text.contains("{") {
+                        item.text = PageState.filling(text, rowVars, data: data, scene: activeMarker?.name, caption: activeMarker?.caption)
+                    }
+                    if isFocused { expandedFocus.insert(item.id) }
+                    expanded.append(item)
+                }
+            }
+            copy.elements = expanded
+        }
+        // Scene focus dimming (ADR 0009): dim elements outside the active scene's focus set.
+        if focusing, let focusList = activeMarker?.focus {
+            var focused = Set(focusList).union(expandedFocus)
+            for e in copy.elements where e.containerID.map(focused.contains) == true { focused.insert(e.id) }
+            for e in elements where e.text?.contains("{caption}") == true || e.text?.contains("{scene}") == true { focused.insert(e.id) }
+            for e in copy.elements {
+                if let c = e.connector,
+                   let a = c.start.elementID, let b = c.end.elementID,
+                   focused.contains(a), focused.contains(b) {
+                    focused.insert(e.id)
+                }
+            }
+            for i in copy.elements.indices where !focused.contains(copy.elements[i].id) {
+                copy.elements[i].style.opacity = (copy.elements[i].style.opacity ?? 1) * 0.2
+            }
+        }
         // Flows are routed over what is left, and drawn above it; then the looks that compare metrics, and gauges.
         var metrics = FrameMetrics()
         if measuring {
             let offline = Set(active.filter { $0.value.contains { $0.offline == true } }.keys)
             // dottie.js's simulation, in JavaScriptCore (ADR 0004).
-            if let out = SimulationEngine.shared.frame(copy, at: t, values: values, offline: offline, since: since, carried: carried,
+            if let out = SimulationEngine.shared.frame(copy, at: t, duration: timeline.duration, values: values, offline: offline, since: since, carried: carried,
                                                            routes: routes) {
                 metrics = out.metrics
                 copy.elements = out.finished(copy.elements)

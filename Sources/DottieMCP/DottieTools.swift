@@ -554,6 +554,9 @@ actor DottieTools {
                         + "on page variables or `time` holds, the last that holds winning, e.g. [{\"when\": \"spike\", \"volume\": 12}] or "
                         + "[{\"when\": \"split\", \"to\": [\"<id>\"]}]: one flow instead of an extra one per scenario, and its queue "
                         + "drains to where it goes now")]),
+                "style": prop("string", "How traffic is drawn: packets (default) or crowd (dense jittered small marks batched into one path, ADR 0009)",
+                              enum: Flow.Style.allCases.map(\.rawValue)),
+                "width": prop("number", "Lateral ribbon spread in points for crowd flows (default 18)"),
                 "id": prop("string", "An existing flow's id, to change or remove it"),
                 "remove": prop("boolean", "Remove the flow named by id"),
              ], required: ["path"])),
@@ -624,18 +627,64 @@ actor DottieTools {
                 + "\"load(workers) >= 0.9\", stroke: \"#dc2626\"} (run_script dottie.update); such overrides change only looks.",
              inputSchema: schema([
                 "path": pathProp, "page": pageProp,
-                "metric": prop("string", "What it shows", enum: PageState.metricNames),
-                "of": prop("string", "Id of the shape, connector or flow it measures"),
+                "metric": prop("string", "What it shows (required unless series is set)", enum: PageState.metricNames),
+                "of": prop("string", "Id of the shape, connector or flow it measures (required unless series is set)"),
+                "series": prop("string", "A table.column data series to read or plot instead of a simulation metric (ADR 0009)"),
                 "x": prop("number", "Left edge"), "y": prop("number", "Top edge"),
                 "near": prop("string", "Instead of x and y: beside its target (a flow's: its source), clear of other gauges",
                              enum: ["right", "left", "above", "below"]),
-                "width": prop("number", "Width (default 160)"), "height": prop("number", "Height (default 80, 110 for a dial)"),
+                "width": prop("number", "Width (default 160, 220 for line/area)"), "height": prop("number", "Height (default 80, 110 for dial/line/area)"),
                 "style": prop("string", "How it shows it (default number)", enum: Gauge.Style.allCases.map(\.rawValue)),
-                "max": prop("number", "What a full bar or dial stands for (default 1 for load, else the target's capacity)"),
+                "max": prop("number", "What a full bar, dial, chart or slots grid stands for (default 1 for load, else the target's capacity)"),
                 "warn": prop("number", "At or past this it turns amber"),
                 "alarm": prop("number", "At or past this it turns red"),
-                "label": prop("string", "Its title (default the metric and the target's name)"),
-             ], required: ["path", "metric", "of"])),
+                "label": prop("string", "Its title (default the metric and the target's name, or the series name)"),
+             ], required: ["path"])),
+        Tool(name: "set_data",
+             description: "Attach or remove a named numeric data table on a page (ADR 0009), read by series(table.col, x?), "
+                + "step(table.col, x?) and gauges. Pass either csv or columns+rows; pass remove: true to delete it.",
+             inputSchema: schema([
+                "path": pathProp, "page": pageProp,
+                "name": prop("string", "Table name (identifier, e.g. sale)"),
+                "csv": prop("string", "Numeric CSV with a header row of column names"),
+                "columns": .object(["type": "array", "items": .object(["type": "string"]), "description": "Column names (column 0 is the lookup key)"]),
+                "rows": .object(["type": "array", "items": .object(["type": "array", "items": .object(["type": "number"])]), "description": "Numeric rows"]),
+                "remove": prop("boolean", "Remove the table"),
+             ], required: ["path", "name"])),
+        Tool(name: "set_states",
+             description: "Set or remove an element's autonomous state machine (ADR 0009), stepped deterministically over time "
+                + "and read by state(name), state(target, name) and {state} in labels.",
+             inputSchema: schema([
+                "path": pathProp, "page": pageProp,
+                "id": prop("string", "Element id"),
+                "initial": prop("string", "Initial state name (e.g. closed)"),
+                "rules": .object(["type": "array", "items": .object(["type": "object", "required": .array(["to"]),
+                    "properties": .object(["from": .object(["type": "string"]), "to": .object(["type": "string"]),
+                                           "when": .object(["type": "string"]), "after": .object(["type": "number"])])]),
+                    "description": .string("Ordered transition rules: from? (any if omitted), to, when? (expression), after? (dwell seconds)")]),
+                "remove": prop("boolean", "Remove the state machine"),
+             ], required: ["path", "id"])),
+        Tool(name: "set_repeat",
+             description: "Repeat a prototype shape from a page data table (`data`) or a fixed `count` (ADR 0009). Great for "
+                + "both animated data marks (milestone dots, comparison bars) and Design mode architecture fleets (N shards, "
+                + "worker pods, regions in a row/column/grid). Each copy gets `{index}`, `{count}` and every column of its "
+                + "row in its label and frame expressions (`x`, `y`, `width`, `height`, `opacity`, `when`).",
+             inputSchema: schema([
+                "path": pathProp, "page": pageProp,
+                "id": prop("string", "Prototype element id"),
+                "data": prop("string", "Name of a page data table (from set_data); omit to use count"),
+                "count": prop("integer", "Number of copies when data is omitted (0..200)"),
+                "layout": prop("string", "Automatic arrangement", enum: ElementRepeat.Layout.allCases.map(\.rawValue)),
+                "gap": prop("number", "Gap in points between copies in row/column/grid (default 16)"),
+                "columns": prop("integer", "Columns per row for grid layout (default 4)"),
+                "x": prop("string", "Expression for each copy's x"),
+                "y": prop("string", "Expression for each copy's y"),
+                "width": prop("string", "Expression for each copy's width"),
+                "height": prop("string", "Expression for each copy's height"),
+                "opacity": prop("string", "Expression for each copy's opacity (0..1)"),
+                "when": prop("string", "Per-copy condition (e.g. \"t <= time\")"),
+                "remove": prop("boolean", "Remove the repeater"),
+             ], required: ["path", "id"])),
         Tool(name: "list_extensions",
              description: "List the extensions installed in Dottie's Extensions folder: each one's id, version, shapes and "
                 + "commands, or why it did not load. Shapes are added with add_shape (extension, shape, params); commands run with run_command.",
@@ -924,6 +973,8 @@ actor DottieTools {
                 "loop": prop("boolean", "A looping scene: playing doesn't stop on entering it, and at its end (the next scene, "
                     + "or the end) goes back to its start, until a click or next leaves it. For clicks that switch between "
                     + "states that keep moving; set_variable is usually simpler"),
+                "caption": prop("string", "A sentence stating what this scene beat shows (ADR 0009), substituted into {caption} text and shown in the player"),
+                "focus": idListProp("Element ids highlighted during this scene; everything else dims (ADR 0009)"),
              ], required: ["path", "t"])),
         Tool(name: "update_scene",
              description: "Rename, move or remove one of the page's scenes (see add_scene). Renaming keeps the clicks that "
@@ -1588,6 +1639,11 @@ actor DottieTools {
                                                                           to: try o.uuids("to"))
                                                   }
                                               },
+                                              style: try a.string("style").map { s in
+                                                  guard let v = Flow.Style(rawValue: s) else { throw ToolFailure(message: "'style' must be packets or crowd") }
+                                                  return v
+                                              },
+                                              width: a.double("width"),
                                               replacing: a.string("id") == nil ? nil : try a.uuid("id"))
             } catch let e as OpsError { throw ToolFailure(message: e.description) }
             try save(file, to: url)
@@ -2194,20 +2250,108 @@ actor DottieTools {
             let p = try pageIndex(file, a)
             let e: Element
             do {
-                let dial = a.string("style") == "dial"
-                let size = CGSize(width: a.double("width") ?? 160, height: a.double("height") ?? (dial ? 110 : 80))
-                let frame = try a.string("near").map { try DiagramOps.gaugeFrame(file.pages[p], near: try a.uuid("of"), side: $0, size: size) }
+                let style = try a.string("style").map { s -> Gauge.Style in
+                    guard let v = Gauge.Style(rawValue: s) else { throw ToolFailure(message: "'style' must be number, bar, dial, slots, line or area") }
+                    return v
+                }
+                let series = a.string("series")
+                let defaultW: Double = style == .line || style == .area ? 220 : 160
+                let defaultH: Double = style == .dial || style == .line || style == .area ? 110 : 80
+                let size = CGSize(width: a.double("width") ?? defaultW, height: a.double("height") ?? defaultH)
+                let targetID = a.string("of") != nil ? try a.uuid("of") : Gauge.noTarget
+                let frame = try a.string("near").map { try DiagramOps.gaugeFrame(file.pages[p], near: targetID, side: $0, size: size) }
                     ?? CGRect(x: a.double("x") ?? 0, y: a.double("y") ?? 0, width: size.width, height: size.height)
-                e = try DiagramOps.addGauge(&file.pages[p], metric: try a.require("metric"), of: try a.uuid("of"), frame: frame,
-                                            style: try a.string("style").map { s in
-                                                guard let v = Gauge.Style(rawValue: s) else { throw ToolFailure(message: "'style' must be number, bar, dial or slots") }
-                                                return v
-                                            },
-                                            max: a.double("max"), warn: a.double("warn"), alarm: a.double("alarm"), label: a.string("label"))
+                let metric = series != nil ? (a.string("metric") ?? "") : try a.require("metric")
+                e = try DiagramOps.addGauge(&file.pages[p], metric: metric, of: targetID, series: series, frame: frame,
+                                            style: style, max: a.double("max"), warn: a.double("warn"), alarm: a.double("alarm"), label: a.string("label"))
             } catch let e as OpsError { throw ToolFailure(message: e.description) }
             try save(file, to: url)
             let shown = file.pages[p].posed(at: 0).elements.first { $0.id == e.id }?.text?.replacingOccurrences(of: "\n", with: ": ") ?? ""
             return text("Added gauge \(e.id.uuidString) (\(shown) at the starting values)" + on(file, p))
+
+        case "set_data":
+            let url = try fileURL(a)
+            var file = try load(url)
+            let p = try pageIndex(file, a)
+            let name = try a.require("name")
+            do {
+                if a.bool("remove") == true {
+                    try DiagramOps.setData(&file.pages[p], name: name, table: nil)
+                } else if let csv = a.string("csv") {
+                    guard let table = DataTable.parseCSV(csv) else {
+                        throw ToolFailure(message: "CSV needs a header row of valid column names and at least one numeric row")
+                    }
+                    try DiagramOps.setData(&file.pages[p], name: name, table: table)
+                } else {
+                    let cols: [String] = {
+                        guard case .array(let xs)? = a.raw["columns"] else { return [] }
+                        return xs.compactMap { if case .string(let s) = $0 { return s }; return nil }
+                    }()
+                    let rows: [[Double]] = {
+                        guard case .array(let rs)? = a.raw["rows"] else { return [] }
+                        return rs.compactMap { row -> [Double]? in
+                            guard case .array(let cells) = row else { return nil }
+                            return cells.compactMap { v -> Double? in
+                                if case .double(let n) = v { return n }
+                                if case .int(let n) = v { return Double(n) }
+                                return nil
+                            }
+                        }
+                    }()
+                    guard !cols.isEmpty else { throw ToolFailure(message: "set_data needs csv or columns+rows") }
+                    try DiagramOps.setData(&file.pages[p], name: name, table: DataTable(columns: cols, rows: rows))
+                }
+            } catch let e as OpsError { throw ToolFailure(message: e.description) }
+            try save(file, to: url)
+            let count = file.pages[p].data?[name]?.rows.count
+            return text((count.map { "Set data table \(name) (\($0) rows)" } ?? "Removed data table \(name)") + on(file, p))
+
+        case "set_states":
+            let url = try fileURL(a)
+            var file = try load(url)
+            let p = try pageIndex(file, a)
+            let id = try a.uuid("id")
+            do {
+                if a.bool("remove") == true {
+                    try DiagramOps.setStates(&file.pages[p], of: id, states: nil)
+                } else {
+                    let initial = try a.require("initial")
+                    let rules = try (a.array("rules") ?? []).map { r in
+                        StateRule(from: r.string("from"), to: try r.require("to"), when: r.string("when"), after: r.double("after"))
+                    }
+                    try DiagramOps.setStates(&file.pages[p], of: id, states: ElementStates(initial: initial, rules: rules))
+                }
+            } catch let e as OpsError { throw ToolFailure(message: e.description) }
+            try save(file, to: url)
+            return text((a.bool("remove") == true ? "Removed states on " : "Set states on ") + id.uuidString + on(file, p))
+
+        case "set_repeat":
+            let url = try fileURL(a)
+            var file = try load(url)
+            let p = try pageIndex(file, a)
+            let id = try a.uuid("id")
+            do {
+                if a.bool("remove") == true {
+                    try DiagramOps.setRepeat(&file.pages[p], of: id, repeat: nil)
+                } else {
+                    let layout = try a.string("layout").map { s -> ElementRepeat.Layout in
+                        guard let v = ElementRepeat.Layout(rawValue: s) else { throw ToolFailure(message: "'layout' must be row, column or grid") }
+                        return v
+                    }
+                    let spec = ElementRepeat(
+                        data: a.string("data"),
+                        count: a.double("count").map(Int.init),
+                        layout: layout,
+                        gap: a.double("gap"),
+                        columns: a.double("columns").map(Int.init),
+                        x: a.string("x"), y: a.string("y"), width: a.string("width"), height: a.string("height"),
+                        opacity: a.string("opacity"), when: a.string("when")
+                    )
+                    try DiagramOps.setRepeat(&file.pages[p], of: id, repeat: spec)
+                }
+            } catch let e as OpsError { throw ToolFailure(message: e.description) }
+            try save(file, to: url)
+            return text((a.bool("remove") == true ? "Removed repeat on " : "Set repeat on ") + id.uuidString + on(file, p))
 
         case "list_comments":
             return try listComments(a)
@@ -2512,7 +2656,8 @@ extension DottieTools {
                 let t = try a.time("t")
                 ensure()
                 let label = a.string("name").flatMap { $0.isEmpty ? nil : $0 } ?? "Scene \((doc.timeline!.markers?.count ?? 0) + 1)"
-                doc.timeline!.addMarker(at: t, name: label, loop: a.bool("loop"))
+                let focus = try a.uuids("focus")
+                doc.timeline!.addMarker(at: t, name: label, loop: a.bool("loop"), caption: a.string("caption"), focus: focus)
                 reply = "Scene \"\(label)\" at \(Self.secs(t))" + (a.bool("loop") == true ? ", looping" : "")
             case "update_scene":
                 reply = try DiagramOps.editScene(&doc, scene: try a.require("scene"), rename: a.string("name"),

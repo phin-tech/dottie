@@ -1,8 +1,8 @@
 // Page state (State.swift): named true-or-false variables that clicks set and flip, and conditions (`when`) that
 // pick which elements a page draws, so a looping diagram can change without its timeline stopping or jumping.
 
-import { evaluate, exprMetrics, exprNames, parseExpr, truthy, type Var } from "./expression.ts";
-import { clampTime, cloneElement, type ClickAction, type ClickValue, type Element, type Page, type StateOverride } from "./model.ts";
+import { evaluate, exprMetrics, exprNames, exprStates, parseExpr, truthy, type DataRead, type ElemStateRead, type Var } from "./expression.ts";
+import { clampTime, cloneElement, type ClickAction, type ClickValue, type DataTable, type Element, type Marker, type Page, type StateOverride } from "./model.ts";
 
 const MAX_NAME = 64;
 
@@ -32,6 +32,58 @@ export function mentionsMetric(condition: string): boolean {
   return e !== null && exprMetrics(e).length > 0;
 }
 
+/** Whether `condition` reads an element's autonomous state (`state(...)`) anywhere (ADR 0009). */
+export function mentionsState(condition: string): boolean {
+  const e = parseExpr(condition);
+  return e !== null && exprStates(e).length > 0;
+}
+
+/** Looks up `"table.column"` in `tables` at `x` (linear interpolation, or step lookup when `step` is true). */
+export function lookupData(tables: Record<string, DataTable> | null | undefined, ref: string, x: number, step = false): number | null {
+  if (!tables || !Number.isFinite(x)) return null;
+  const dot = ref.indexOf(".");
+  if (dot <= 0) return null;
+  const t = tables[ref.slice(0, dot)];
+  if (!t || t.rows.length === 0) return null;
+  const col = t.columns.indexOf(ref.slice(dot + 1));
+  if (col < 0) return null;
+  const rows = t.rows;
+  if (x <= rows[0][0]) return rows[0][col];
+  const last = rows.length - 1;
+  if (step) {
+    let lo = 0, hi = last;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (rows[mid][0] <= x) lo = mid; else hi = mid - 1;
+    }
+    return rows[lo][col];
+  }
+  if (x >= rows[last][0]) return rows[last][col];
+  let lo = 0, hi = last;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (rows[mid][0] <= x) lo = mid; else hi = mid;
+  }
+  const x0 = rows[lo][0], x1 = rows[hi][0];
+  if (x1 === x0) return rows[hi][col];
+  return rows[lo][col] + (rows[hi][col] - rows[lo][col]) * ((x - x0) / (x1 - x0));
+}
+
+/** A `DataRead` callback for `page.data`, or null when the page has no tables. */
+export function dataReader(tables: Record<string, DataTable> | null | undefined): DataRead | null {
+  if (!tables || Object.keys(tables).length === 0) return null;
+  return (ref, x, step) => lookupData(tables, ref, x, step);
+}
+
+/** The active scene marker at `t` (latest marker with `m.t <= t`), or null when none. */
+export function activeMarker(page: Page, t: number): Marker | null {
+  const markers = page.timeline?.markers;
+  if (!markers || markers.length === 0) return null;
+  let active: Marker | null = null;
+  for (const m of markers) if (m.t <= t + 1e-6) active = m; else break;
+  return active;
+}
+
 /** The variable names `condition` reads, or null when it isn't one (ADR 0007's expressions). */
 export function conditionNames(condition: string): string[] | null {
   const e = parseExpr(condition);
@@ -41,10 +93,12 @@ export function conditionNames(condition: string): string[] | null {
 /** Whether `condition` holds with these values, and `metric` giving the frame's metrics. A missing variable is
  * false, and a comparison with a metric that can't be had fails; a condition that can't be read never holds. */
 export function holds(condition: string, state: Record<string, Var>,
-  metric: ((m: MetricTerm) => number | null) | null = null): boolean {
+  metric: ((m: MetricTerm) => number | null) | null = null,
+  data: DataRead | null = null,
+  elemState: ElemStateRead | null = null): boolean {
   const e = parseExpr(condition);
   if (!e) return false;
-  return truthy(evaluate(e, state, metric ? (m, target) => metric({ metric: m, target, op: "", value: 0 }) : null));
+  return truthy(evaluate(e, state, metric ? (m, target) => metric({ metric: m, target, op: "", value: 0 }) : null, data, elemState));
 }
 
 /** Which elements a page shows as far as its variables go: their starting values ("initial"), these values (a
@@ -73,10 +127,11 @@ export function timed(page: Page, choice: StateChoice, t: number): StateChoice {
  * changes as the page plays, the scenario has changed as if clicked (ADR 0008). Empty when nothing reads `time`. */
 export function timeRegime(page: Page, values: Record<string, Var> | null): string {
   if (!values || values[TIME] === undefined) return "";
+  const data = dataReader(page.data);
   let out = "";
   const read = (c: string | null | undefined) => {
-    if (!c || !(conditionNames(c) ?? []).includes(TIME) || mentionsMetric(c)) return;
-    out += holds(c, values) ? "1" : "0";
+    if (!c || !(conditionNames(c) ?? []).includes(TIME) || mentionsMetric(c) || mentionsState(c)) return;
+    out += holds(c, values, null, data) ? "1" : "0";
   };
   for (const e of page.elements) { read(e.when); for (const o of e.overrides ?? []) read(o.when); }
   for (const f of page.flows ?? []) { read(f.when); for (const o of f.overrides ?? []) read(o.when); }
@@ -88,14 +143,15 @@ export function stateHidden(page: Page, choice: StateChoice): Set<string> {
   const values = stateValues(page, choice);
   const out = new Set<string>();
   if (!values) return out;
-  for (const e of page.elements) if (e.when !== null && !holds(e.when, values)) out.add(e.id);
+  const data = dataReader(page.data);
+  for (const e of page.elements) if (e.when !== null && !holds(e.when, values, null, data)) out.add(e.id);
   return out;
 }
 
 /** The overrides of `e` that hold under `values`, in order; none for null ("all", the editor). */
-export function activeOverrides(e: Element, values: Record<string, Var> | null): StateOverride[] {
+export function activeOverrides(e: Element, values: Record<string, Var> | null, data: DataRead | null = null): StateOverride[] {
   if (!values || !e.overrides) return [];
-  return e.overrides.filter((o) => !mentionsMetric(o.when) && holds(o.when, values));
+  return e.overrides.filter((o) => !mentionsMetric(o.when) && !mentionsState(o.when) && holds(o.when, values, null, data));
 }
 
 /** Only what an override comparing metrics may change: its looks (ADR 0003). */

@@ -876,10 +876,66 @@ public enum DottieScript {
                 guard let t = a.double("t"), t.isFinite, t >= 0 else { throw OpsError.invalid("'t' (seconds) is required") }
                 var tl = doc.timeline ?? Timeline(duration: t)
                 let name = a.string("name").flatMap { $0.isEmpty ? nil : $0 } ?? tl.nextSceneName
-                tl.addMarker(at: t, name: name, loop: a.bool("loop"))
+                let focus = a.has("focus") ? try a.ids("focus") : nil
+                tl.addMarker(at: t, name: name, loop: a.bool("loop"), caption: a.string("caption"), focus: focus)
                 doc.timeline = tl
                 // The name is what a click plays: dottie.update(id, {click: {scene: dottie.scene(2)}}).
                 return name
+
+            case "data":
+                guard let name = a.string("name") else {
+                    return (doc.data ?? [:]).mapValues { ["columns": $0.columns, "rows": $0.rows] }
+                }
+                if a.bool("remove") == true {
+                    try DiagramOps.setData(&doc, name: name, table: nil)
+                    return nil
+                }
+                let table: DataTable
+                if let csv = a.string("csv") {
+                    guard let parsed = DataTable.parseCSV(csv) else {
+                        throw OpsError.invalid("CSV needs a header row of valid column names and at least one numeric row")
+                    }
+                    table = parsed
+                } else {
+                    let cols = (a.raw["columns"] as? [String]) ?? []
+                    let rawRows = (a.raw["rows"] as? [[Any]]) ?? []
+                    let rows = rawRows.map { r in r.compactMap { ($0 as? NSNumber)?.doubleValue } }
+                    guard !cols.isEmpty else { throw OpsError.invalid("data needs {columns, rows} or a CSV string") }
+                    table = DataTable(columns: cols, rows: rows)
+                }
+                try DiagramOps.setData(&doc, name: name, table: table)
+                return ["columns": table.columns, "rows": table.rows.count]
+
+            case "states":
+                let id = try a.uuid("id")
+                if a.bool("remove") == true {
+                    try DiagramOps.setStates(&doc, of: id, states: nil)
+                    return nil
+                }
+                let initial = try a.require("initial")
+                let rules = try (a.list("rules") ?? []).map { r in
+                    StateRule(from: r.string("from"), to: try r.require("to"), when: r.string("when"), after: r.double("after"))
+                }
+                try DiagramOps.setStates(&doc, of: id, states: ElementStates(initial: initial, rules: rules))
+                return describe(try element(id))
+
+            case "repeatShape":
+                let id = try a.uuid("id")
+                if a.bool("remove") == true {
+                    try DiagramOps.setRepeat(&doc, of: id, repeat: nil)
+                    return nil
+                }
+                let spec = ElementRepeat(
+                    data: a.string("data"),
+                    count: a.double("count").map(Int.init),
+                    layout: try a.enumValue("layout", as: ElementRepeat.Layout.self),
+                    gap: a.double("gap"),
+                    columns: a.double("columns").map(Int.init),
+                    x: a.string("x"), y: a.string("y"), width: a.string("width"), height: a.string("height"),
+                    opacity: a.string("opacity"), when: a.string("when")
+                )
+                try DiagramOps.setRepeat(&doc, of: id, repeat: spec)
+                return describe(try element(id))
 
             case "editScene":
                 try DiagramOps.editScene(&doc, scene: a.string("scene") ?? "", rename: a.string("name"), moveTo: a.double("to"),
@@ -911,6 +967,8 @@ public enum DottieScript {
                                                                                volumeExpression: $0.string("volume"),
                                                                                to: $0.has("to") ? try $0.ids("to") : nil) }
                                                },
+                                               style: try a.enumValue("style", as: Flow.Style.self),
+                                               width: a.double("width"),
                                                replacing: a.has("id") ? try a.uuid("id") : nil)
                 return Self.describe(f)
 
@@ -932,10 +990,15 @@ public enum DottieScript {
 
             case "gauge":
                 let style = try a.enumValue("style", as: Gauge.Style.self)
-                let size = CGSize(width: a.double("width") ?? 160, height: a.double("height") ?? (style == .dial ? 110 : 80))
-                let frame = try a.string("near").map { try DiagramOps.gaugeFrame(doc, near: try a.uuid("of"), side: $0, size: size) }
+                let series = a.string("series")
+                let defaultW: Double = style == .line || style == .area ? 220 : 160
+                let defaultH: Double = style == .dial || style == .line || style == .area ? 110 : 80
+                let size = CGSize(width: a.double("width") ?? defaultW, height: a.double("height") ?? defaultH)
+                let targetID = a.has("of") ? try a.uuid("of") : Gauge.noTarget
+                let frame = try a.string("near").map { try DiagramOps.gaugeFrame(doc, near: targetID, side: $0, size: size) }
                     ?? CGRect(x: a.double("x") ?? 0, y: a.double("y") ?? 0, width: size.width, height: size.height)
-                let e = try DiagramOps.addGauge(&doc, metric: try a.require("metric"), of: try a.uuid("of"), frame: frame,
+                let metric = series != nil ? (a.string("metric") ?? "") : try a.require("metric")
+                let e = try DiagramOps.addGauge(&doc, metric: metric, of: targetID, series: series, frame: frame,
                                                 style: style, max: a.double("max"), warn: a.double("warn"), alarm: a.double("alarm"),
                                                 label: a.string("label"))
                 return describe(e)
@@ -1225,7 +1288,22 @@ public enum DottieScript {
         },
         scene: function (t, name, o) {
           if (name && typeof name === "object") { o = name; name = undefined; }
-          return call("scene", merge(o, { t: t, name: name }));
+          var x = o && o.focus !== undefined ? merge(o, { focus: ids(o.focus) }) : o;
+          return call("scene", merge(x, { t: t, name: name }));
+        },
+        data: function (name, table) {
+          if (name === undefined) return call("data", {});
+          if (table === null) return call("data", { name: name, remove: true });
+          if (typeof table === "string") return call("data", { name: name, csv: table });
+          return call("data", merge(table, { name: name }));
+        },
+        states: function (target, o) {
+          if (o === null) return call("states", { id: idOf(target), remove: true });
+          return call("states", merge(o, { id: idOf(target) }));
+        },
+        repeatShape: function (target, o) {
+          if (o === null) return call("repeatShape", { id: idOf(target), remove: true });
+          return call("repeatShape", merge(o, { id: idOf(target) }));
         },
         loopScene: function (scene, loop) { call("editScene", { scene: String(scene), loop: loop !== false }); },
         variable: function (name, value) { return call("variable", value === null ? { name: name } : { name: name, value: value === undefined ? false : value }); },
@@ -1249,7 +1327,10 @@ public enum DottieScript {
           }
           return call("addOverride", { id: idOf(target), override: x });
         },
-        gauge: function (target, o) { return call("gauge", merge(o, { of: idOf(target) })); },
+        gauge: function (target, o) {
+          if (o === undefined && target && typeof target === "object" && target.series !== undefined) return call("gauge", target);
+          return call("gauge", merge(o, { of: idOf(target) }));
+        },
         metrics: function (o) { return call("metrics", o || {}); },
         removeFlow: function (flow) { return call("removeFlow", { id: idOf(flow) }); },
         button: function (o) { return call("button", merge(o, { after: o && o.after ? idOf(o.after) : undefined })); },
@@ -1521,9 +1602,14 @@ public enum DottieScript {
     grows as you watch (the player counts from the last click, exports from the page's start), and when the state \
     changes so there's room again, the queue drains at that room, its messages leaving as packets
       dottie.gauge(target, {metric, x?, y?, near?, width?, height?, style?, max?, warn?, alarm?, label?})  a gauge showing a \
-    metric (throughput, load, delay, backlog, depth, inFlight, transit, backup) of an element or flow as a number, bar, \
-    dial or slots (a grid of squares, one per unit of max, filled in each flow's color: tasks under a quota), green, amber at warn, red at alarm (load: 0.7 and 0.9); every renderer draws it. near: right|left|above|below \
+    metric (throughput, load, delay, backlog, depth, inFlight, transit, backup) of an element or flow — or dottie.gauge({series: "table.col", ...}) for a page data series — as a number, bar, \
+    dial, slots (a grid of squares), line or area history chart (ADR 0009), green, amber at warn, red at alarm (load: 0.7 and 0.9); every renderer draws it. near: right|left|above|below \
     places it beside its target (a flow's: its source), clear of other gauges, instead of x and y
+      dottie.data(name, {columns, rows} | csvString | null)  attaches a named numeric data table to the page (ADR 0009), read by series(table.col, x?), step(table.col, x?) and gauges; null removes it
+      dottie.states(el, {initial, rules: [{from?, to, when?, after?}]} | null)  sets an element's autonomous state machine (ADR 0009), read by state(name), state(target, name) and {state} in labels
+      dottie.repeatShape(el, {data?, count?, layout?, gap?, columns?, x?, y?, width?, height?, opacity?, when?} | null)  repeats a prototype shape from a page data table or count (row/column/grid or expressions over row columns, index and time; {index + 1} and {col} in labels)
+      dottie.scene(t, name?, {loop?, caption?, focus?})  marks a scene beat with optional caption ({caption} in text) and focus (list of elements; everything else dims)
+      Flow style: "crowd" with optional width draws dense jittered small marks batched into one path (ADR 0009)
       dottie.group(elements, {label, padding?, color?})  a labelled dashed frame behind them: a region, an account, a VPC
       Controls (button, choice, resetButton) take after: an element to sit 12 points to the right of, instead of x \
     and y; with neither they go above the page's content. A choice returns its buttons, so the next control can \

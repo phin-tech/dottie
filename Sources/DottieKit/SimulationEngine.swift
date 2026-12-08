@@ -35,6 +35,7 @@ final class SimulationEngine: @unchecked Sendable {
 
     private struct Request: Encodable {
         var t: Double
+        var duration: Double?
         var values: [String: Var]?
         var offline: [String]
         var since: Double?
@@ -45,7 +46,28 @@ final class SimulationEngine: @unchecked Sendable {
     private struct Response: Decodable {
         struct Element: Decodable { var throughput: Double; var load: Double?; var delay: Double; var backlog: Double; var inFlight: Int; var depth: Double }
         struct Flow: Decodable { var volume: Double; var placed: Double; var backlog: Double; var backup: Double; var transit: Double? }
+        struct Crowd: Decodable {
+            var id: UUID, x: Double, y: Double, width: Double, height: Double, layerID: UUID
+            var subpaths: [PathSubpath], color: RGBA
+            init(from decoder: Decoder) throws {
+                var c = try decoder.unkeyedContainer()
+                guard let id = UUID(uuidString: try c.decode(String.self)) else {
+                    throw DecodingError.dataCorruptedError(in: c, debugDescription: "not an id")
+                }
+                self.id = id
+                x = try c.decode(Double.self); y = try c.decode(Double.self)
+                width = try c.decode(Double.self); height = try c.decode(Double.self)
+                guard let lid = UUID(uuidString: try c.decode(String.self)) else {
+                    throw DecodingError.dataCorruptedError(in: c, debugDescription: "not a layer id")
+                }
+                layerID = lid
+                subpaths = try c.decode([PathSubpath].self)
+                color = try c.decode(RGBA.self)
+            }
+        }
         var packets: [[Packet]]
+        var crowds: [Crowd]?
+        var states: [String: String]?
         var elements: [String: Element]
         var flows: [String: Flow]
         var carry: [String: Double]
@@ -74,12 +96,13 @@ final class SimulationEngine: @unchecked Sendable {
         }
     }
 
-    /// What finishing does to one element (`finishPlan` in web/src/measure.ts): the overrides comparing metrics whose
-    /// looks apply, and a gauge's drawing.
+    /// What finishing does to one element (`finishPlan` in web/src/measure.ts): the overrides comparing metrics or
+    /// element states whose looks apply, a gauge's drawing, and optional text after `{state}` substitution.
     struct Finish: Decodable {
         var id: UUID
         var applied: [Int]
         var gauge: Drawn?
+        var text: String?
         init(from decoder: Decoder) throws {
             var c = try decoder.unkeyedContainer()
             guard let id = UUID(uuidString: try c.decode(String.self)) else {
@@ -88,6 +111,7 @@ final class SimulationEngine: @unchecked Sendable {
             self.id = id
             applied = try c.decode([Int].self)
             gauge = try c.decodeIfPresent(Drawn.self)
+            text = c.isAtEnd ? nil : try c.decodeIfPresent(String.self)
         }
     }
 
@@ -128,6 +152,7 @@ final class SimulationEngine: @unchecked Sendable {
             for var e in elements {
                 guard let f = finish[e.id] else { out.append(e); continue }
                 for k in f.applied where e.overrides?.indices.contains(k) == true { e = e.overrides![k].looksOnly.apply(to: e) }
+                if let text = f.text { e.text = text }
                 guard let g = f.gauge else { out.append(e); continue }
                 var back = e
                 back.gauge = nil
@@ -163,13 +188,13 @@ final class SimulationEngine: @unchecked Sendable {
     }
 
     /// One frame of `frame`, the page posed at `t` with its flows still on it; nil if the simulation can't run.
-    func frame(_ frame: DottieDocument, at t: Double, values: [String: Var]?, offline: Set<UUID>,
+    func frame(_ frame: DottieDocument, at t: Double, duration: Double? = nil, values: [String: Var]?, offline: Set<UUID>,
                since: Double?, carried: [String: Double], routes: Bool = false) -> Frame? {
         var page = frame
         // Pictures don't affect traffic, and would cost an encoding.
         for i in page.elements.indices where page.elements[i].image != nil { page.elements[i].image = nil }
-        let request = Request(t: t, values: values, offline: offline.map(\.uuidString).sorted(), since: since, carried: carried,
-                              routes: routes)
+        let request = Request(t: t, duration: duration, values: values, offline: offline.map(\.uuidString).sorted(),
+                              since: since, carried: carried, routes: routes)
         guard let data = try? JSONEncoder().encode(request) else { return nil }
         let text = String(decoding: data, as: UTF8.self)
 
@@ -203,6 +228,9 @@ final class SimulationEngine: @unchecked Sendable {
         for (key, list) in response.routes ?? [:] {
             if let id = UUID(uuidString: key) { metrics.routes[id] = list.map(\.route) }
         }
+        for (key, s) in response.states ?? [:] {
+            if let id = UUID(uuidString: key) { metrics.states[id] = s }
+        }
 
         // A packet's id starts with its flow's first 24 digits (`Flow.packetID`), which gives its look.
         var styles: [Substring: Style] = [:]
@@ -213,6 +241,14 @@ final class SimulationEngine: @unchecked Sendable {
                   let size = p[3].number, let layer = p[4].text.flatMap(UUID.init(uuidString:)) else { continue }
             packets.append(Element(id: id, kind: .ellipse, frame: CGRect(x: x, y: y, width: size, height: size),
                                    style: styles[key.prefix(24)] ?? Style(), seed: 1, layerID: layer))
+        }
+        for c in response.crowds ?? [] {
+            var s = Style()
+            s.stroke = c.color; s.fill = c.color; s.fillStyle = .solid; s.strokeWidth = 0.5; s.roughness = 0
+            var el = Element(id: c.id, kind: .path, frame: CGRect(x: c.x, y: c.y, width: c.width, height: c.height),
+                             style: s, seed: 1, layerID: c.layerID)
+            el.subpaths = c.subpaths
+            packets.append(el)
         }
         failure = nil
         return Frame(packets: packets, metrics: metrics,

@@ -207,12 +207,14 @@ final class MetricsTests: XCTestCase {
         }
         let frame = doc.posed(at: 1)
         let backs = frame.elements.filter { $0.kind == .path && $0.text != nil }
-        XCTAssertEqual(backs.count, 4)
+        XCTAssertEqual(backs.count, 6)
         XCTAssertTrue(backs.prefix(3).allSatisfy { $0.text == "load workers\n75%" && $0.gauge == nil })
         XCTAssertEqual(backs[3].text, "load workers · 75%")   // slots: one line above the squares
+        XCTAssertEqual(backs[4].text, "load workers · 75%")   // line chart
+        XCTAssertEqual(backs[5].text, "load workers · 75%")   // area chart
         XCTAssertEqual(backs[0].style.textColor, RGBA(hex: "#d97706")!)   // 0.75: past the 0.7 warning
-        // number; bar track and fill; dial arc, value, needle; slots' empty squares and the flow's
-        XCTAssertEqual(frame.elements.filter { $0.kind == .path }.count, 4 + 2 + 3 + 2)
+        // number; bar (2); dial (3); slots (2); line (baseline, warn, alarm, curve, dot = 5); area (+fill = 6)
+        XCTAssertEqual(frame.elements.filter { $0.kind == .path }.count, 6 + 2 + 3 + 2 + 5 + 6)
         XCTAssertEqual(DottieDocument.formatted("throughput", 12.345), "12.3")
         XCTAssertEqual(DottieDocument.formatted("transit", 0.125), "0.13s")
         XCTAssertEqual(DottieDocument.formatted("load", nil), "–")
@@ -232,6 +234,96 @@ final class MetricsTests: XCTestCase {
         // Ten squares: five empty, then three in the first flow's color and two in the second's.
         let parts = frame.elements.filter { $0.kind == .path && $0.text == nil }
         XCTAssertEqual(parts.map { $0.subpaths?.count ?? 0 }, [5, 3, 2])
+    }
+
+    func testDataSeriesChartsCaptionsFocusStatesAndCrowds() throws {
+        var (doc, api, _, workers, backup) = page()
+        doc.timeline = Timeline(duration: 2)
+        let csv = "t,rps,p50\n0,2,14\n1,6,20\n2,2,15"
+        let table = try XCTUnwrap(DataTable.parseCSV(csv))
+        XCTAssertEqual(table.series("rps", at: 0.5), 4)
+        XCTAssertEqual(table.step("rps", at: 0.5), 2)
+        try DiagramOps.setData(&doc, name: "sale", table: table)
+
+        set(&doc, workers) {
+            $0.anchor = "workers"; $0.capacity = 5; $0.text = "workers ({state})"
+            $0.overrides = [StateOverride(when: "state(open)", stroke: RGBA(hex: "#dc2626"), offline: true)]
+        }
+        try DiagramOps.setStates(&doc, of: workers, states: ElementStates(initial: "closed", rules: [
+            StateRule(from: "closed", to: "open", when: "load >= 0.9"),
+            StateRule(from: "open", to: "half_open", after: 0.6),
+        ]))
+        let caption = Element(kind: .text, frame: CGRect(x: 0, y: 0, width: 300, height: 30),
+                              layerID: doc.layers[0].id, text: "{caption} · {round(series(sale.p50))}ms")
+        doc.elements.append(caption)
+        doc.timeline?.addMarker(at: 0, name: "Warmup", caption: "Normal load")
+        doc.timeline?.addMarker(at: 1, name: "Spike", caption: "Breaker opens", focus: [api, workers])
+
+        try DiagramOps.addFlow(&doc, from: api, to: [workers, backup], every: 0.25,
+                               volumeExpression: "series(sale.rps)", style: .crowd, width: 16)
+        let chart = try DiagramOps.addGauge(&doc, series: "sale.rps", frame: CGRect(x: 600, y: 0, width: 220, height: 110),
+                                            style: .area, warn: 4, alarm: 5.5, label: "sale rps")
+
+        // At t = 0.2: rps = 2.8 < capacity 5 -> breaker stays closed, warmup caption, backup undimmed.
+        let (f0, m0) = doc.posedWithMetrics(at: 0.2)
+        XCTAssertEqual(m0.states[workers], "closed")
+        XCTAssertEqual(f0.elements.first { $0.id == workers }?.text, "workers (closed)")
+        XCTAssertEqual(f0.elements.first { $0.id == caption.id }?.text, "Normal load · 15ms")
+        XCTAssertNil(f0.elements.first { $0.id == backup }?.style.opacity)
+
+        // At t = 1.1: rps peaked past 4.5 (load >= 0.9) so breaker tripped to open, rerouting to backup;
+        // Spike scene caption is active and backup (unfocused) is dimmed to 0.2 while caption stays full opacity.
+        let (f1, m1) = doc.posedWithMetrics(at: 1.1)
+        XCTAssertEqual(m1.states[workers], "open")
+        XCTAssertEqual(f1.elements.first { $0.id == workers }?.text, "workers (open)")
+        XCTAssertEqual(f1.elements.first { $0.id == caption.id }?.text, "Breaker opens · 20ms")
+        XCTAssertNil(f1.elements.first { $0.id == caption.id }?.style.opacity)
+        XCTAssertEqual(f1.elements.first { $0.id == backup }?.style.opacity ?? 1, 0.2, accuracy: 0.001)
+        // Crowd flow emitted as a single compound path (no individual ellipse packets).
+        XCTAssertTrue(f1.elements.filter { $0.kind == .ellipse }.isEmpty)
+        XCTAssertTrue(f1.elements.contains { $0.kind == .path && ($0.subpaths?.count ?? 0) >= 3 && $0.text == nil })
+        // Data-backed area chart expanded cleanly.
+        XCTAssertEqual(f1.elements.first { $0.id == chart.id }?.text, "sale rps · 5.6")
+
+        // At t = 1.8: after 0.6s in open, breaker transitions to half_open.
+        let (_, m2) = doc.posedWithMetrics(at: 1.8)
+        XCTAssertEqual(m2.states[workers], "half_open")
+    }
+
+    func testRepeatedShapesFromCountAndDataTable() throws {
+        var doc = DottieDocument()
+        let layer = doc.layers[0].id
+        // Still page (no timeline, Design mode): count-based 2x2 shard grid.
+        let shard = Element(kind: .rectangle, frame: CGRect(x: 10, y: 20, width: 60, height: 30),
+                            layerID: layer, text: "Shard {index + 1}")
+        doc.elements.append(shard)
+        try DiagramOps.setRepeat(&doc, of: shard.id, repeat: ElementRepeat(count: 4, layout: .grid, gap: 10, columns: 2))
+
+        let still = doc.posed(at: 0)
+        XCTAssertEqual(still.elements.count, 4)
+        XCTAssertEqual(still.elements.map(\.text), ["Shard 1", "Shard 2", "Shard 3", "Shard 4"])
+        XCTAssertEqual(still.elements[1].x, 80)
+        XCTAssertEqual(still.elements[2].y, 60)
+        XCTAssertTrue(still.elements.allSatisfy { $0.repeat == nil })
+        // Editor (.all) keeps the single prototype editable.
+        XCTAssertEqual(doc.posed(at: 0, state: .all).elements.count, 1)
+
+        // Animated page: data-driven repeated bars filtered by `t <= time`.
+        doc.timeline = Timeline(duration: 2)
+        try DiagramOps.setData(&doc, name: "perf", table: DataTable(columns: ["t", "ms"], rows: [[0, 10], [1, 25], [2, 40]]))
+        let bar = Element(kind: .rectangle, frame: CGRect(x: 0, y: 150, width: 20, height: 20),
+                          layerID: layer, text: "{ms}ms")
+        doc.elements.append(bar)
+        try DiagramOps.setRepeat(&doc, of: bar.id, repeat: ElementRepeat(data: "perf", layout: .column, gap: 8, width: "ms * 4", when: "t <= time"))
+
+        let at0 = doc.posed(at: 0).elements.filter { $0.text?.hasSuffix("ms") == true }
+        XCTAssertEqual(at0.map(\.text), ["10ms"])
+        XCTAssertEqual(at0[0].width, 40)
+
+        let at1 = doc.posed(at: 1).elements.filter { $0.text?.hasSuffix("ms") == true }
+        XCTAssertEqual(at1.map(\.text), ["10ms", "25ms"])
+        XCTAssertEqual(at1[1].width, 100)
+        XCTAssertEqual(at1[1].y, 178)
     }
 
     func testTimeIsTheTimelinesSecondsOnAPageThatPlays() throws {

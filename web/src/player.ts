@@ -72,6 +72,7 @@ export class Playback {
   readonly plan: Plan;
   readonly scenes: number[];
   readonly sceneNames: string[];
+  readonly sceneCaptions: (string | null)[];
   /** Whether each scene loops (Marker.loop). */
   readonly sceneLoops: boolean[];
   /** The page's variables now: their starting values until clicks change them. */
@@ -170,6 +171,7 @@ export class Playback {
     };
     this.scenes = (page.timeline?.markers ?? []).map((m) => near(m.t));
     this.sceneNames = (page.timeline?.markers ?? []).map((m) => m.name);
+    this.sceneCaptions = (page.timeline?.markers ?? []).map((m) => m.caption ?? null);
     this.sceneLoops = (page.timeline?.markers ?? []).map((m) => m.loop === true);
     this.state = { ...(page.variables ?? {}) };
     const theme = pageTheme(page);
@@ -582,7 +584,7 @@ export class DottiePlayer extends ElementBase {
     p.onFrame = (i) => {
       this.scrub.value = String(i);
       this.time.textContent = `${p.plan.times[i].toFixed(1)}s`;
-      if (scenes) { const s = p.sceneAt(i); this.sceneLabel.textContent = s < 0 ? "" : p.sceneNames[s]; }
+      if (scenes) { const s = p.sceneAt(i); this.sceneLabel.textContent = s < 0 ? "" : (p.sceneCaptions[s] ?? p.sceneNames[s]); }
       this.dispatchEvent(new CustomEvent("frame", { detail: { frame: i, time: p.plan.times[i] } }));
     };
     if (!animated) {

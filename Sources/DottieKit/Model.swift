@@ -222,8 +222,12 @@ public struct Element: Codable, Equatable, Identifiable, Sendable {
     public var containerID: UUID?
     /// Only for a rectangle: it's a container, a titled box holding the elements that name it as theirs.
     public var container: ContainerData?
-    /// Shows a metric (ADR 0003). When the page is posed, it's drawn as plain paths and a label in this frame.
+    /// Shows a metric or data series (ADRs 0003, 0009). When the page is posed, it's drawn as plain paths and a label in this frame.
     public var gauge: Gauge?
+    /// Autonomous per-element state machine (ADR 0009): transitions over metrics, time, and dwell duration.
+    public var states: ElementStates?
+    /// Repeats this element from a page `data` table or fixed `count` (ADR 0009).
+    public var `repeat`: ElementRepeat?
 
     public init(id: UUID = UUID(), kind: ElementKind, frame: CGRect, style: Style = Style(),
                 seed: UInt32 = .random(in: 1...UInt32.max), layerID: UUID, text: String? = nil,
@@ -403,6 +407,8 @@ public struct DottieDocument: Codable, Equatable, Identifiable, Sendable {
     public var variables: [String: Var]?
     /// Traffic the players route over the connectors drawn in each frame (`Flow`, ADR 0002).
     public var flows: [Flow]?
+    /// Named numeric data tables that `series(...)`, `step(...)` and gauges read over time (ADR 0009).
+    public var data: [String: DataTable]?
 
     public init(id: UUID = UUID(), name: String = "Page 1", layers: [Layer]? = nil, elements: [Element] = []) {
         self.id = id

@@ -56,17 +56,27 @@ public enum PageState {
         !(Expr.parse(condition)?.metrics.isEmpty ?? true)
     }
 
+    /// Whether `condition` reads an element's autonomous state (`state(...)`) anywhere (ADR 0009).
+    public static func mentionsState(_ condition: String) -> Bool {
+        !(Expr.parse(condition)?.stateChecks.isEmpty ?? true)
+    }
+
     /// The variable names `condition` reads, or nil when it isn't one (ADR 0007's expressions: `down`, `!down`,
     /// `east && !west || maint`, `count >= 3`, `load(workers) > 0.9`).
     public static func names(in condition: String) -> [String]? {
         Expr.parse(condition)?.names
     }
 
-    /// Whether `condition` holds with these values, and `metric` giving the frame's metrics (ADR 0003). A variable
-    /// missing from `state` is false, and a comparison with a metric that can't be had fails; a condition that can't
-    /// be read never holds, so a damaged file hides the element rather than showing every state at once.
-    public static func holds(_ condition: String, in state: [String: Var], metric: ((MetricTerm) -> Double?)? = nil) -> Bool {
-        Expr.parse(condition)?.value(state, metric: metric).truthy ?? false
+    /// Whether `condition` holds with these values, `metric` giving the frame's metrics, `data` giving page data
+    /// lookups, and `elemState` giving an element's autonomous state name (ADRs 0003, 0009).
+    public static func holds(_ condition: String, in state: [String: Var],
+                             metric: ((MetricTerm) -> Double?)? = nil,
+                             data: [String: DataTable]? = nil,
+                             elemState: ((String) -> String?)? = nil) -> Bool {
+        let readData: ((String, Double, Bool) -> Double?)? = data.map { tables in
+            { ref, x, step in DataTable.lookup(ref, in: tables, at: x, step: step) }
+        }
+        return Expr.parse(condition)?.value(state, metric: metric, data: readData, elemState: elemState).truthy ?? false
     }
 
     /// `condition` checked for a tool or script: trimmed, nil for "" (no condition), or an error naming the problem.
@@ -106,9 +116,10 @@ public enum StateChoice: Sendable, Equatable {
 }
 
 extension DottieDocument {
-    /// Whether anything on the page reads or sets a variable, so its web export needs a player that keeps state.
+    /// Whether anything on the page reads or sets a variable, data table, or element state, so its web export needs a player.
     public var usesState: Bool {
-        !(variables ?? [:]).isEmpty || (flows ?? []).contains { $0.when != nil } || elements.contains { $0.when != nil || $0.overrides != nil || $0.click?.changesState == true }
+        !(variables ?? [:]).isEmpty || !(data ?? [:]).isEmpty || (flows ?? []).contains { $0.when != nil }
+            || elements.contains { $0.when != nil || $0.overrides != nil || $0.states != nil || $0.click?.changesState == true }
     }
 
     /// The values `choice` gives each variable; nil for `.all`.
@@ -141,8 +152,9 @@ extension DottieDocument {
         guard let values = stateValues(timed(choice, at: t)), values[PageState.time] != nil else { return "" }
         var out = ""
         func read(_ c: String?) {
-            guard let c, PageState.names(in: c)?.contains(PageState.time) == true, !PageState.mentionsMetric(c) else { return }
-            out += PageState.holds(c, in: values) ? "1" : "0"
+            guard let c, PageState.names(in: c)?.contains(PageState.time) == true,
+                  !PageState.mentionsMetric(c), !PageState.mentionsState(c) else { return }
+            out += PageState.holds(c, in: values, data: data) ? "1" : "0"
         }
         for e in elements { read(e.when); for o in e.overrides ?? [] { read(o.when) } }
         for f in flows ?? [] { read(f.when); for o in f.overrides ?? [] { read(o.when) } }
@@ -152,7 +164,7 @@ extension DottieDocument {
     /// The elements whose `when` doesn't hold under `choice`.
     func stateHidden(_ choice: StateChoice) -> Set<UUID> {
         guard let values = stateValues(choice) else { return [] }
-        return Set(elements.compactMap { e in e.when.map { PageState.holds($0, in: values) ? nil : e.id } ?? nil })
+        return Set(elements.compactMap { e in e.when.map { PageState.holds($0, in: values, data: data) ? nil : e.id } ?? nil })
     }
 
     /// Sets a variable's starting value (adding it), or with nil removes it. Returns an error for a bad name.
@@ -303,8 +315,8 @@ extension Element {
 
     /// The overrides whose condition holds under `values`, in order; none for nil (`.all`, the editor). Overrides
     /// comparing metrics wait for the frame's metrics (`metricOverrides`).
-    func activeOverrides(_ values: [String: Var]?) -> [StateOverride] {
+    func activeOverrides(_ values: [String: Var]?, data: [String: DataTable]? = nil) -> [StateOverride] {
         guard let values, let overrides else { return [] }
-        return overrides.filter { !PageState.mentionsMetric($0.when) && PageState.holds($0.when, in: values) }
+        return overrides.filter { !PageState.mentionsMetric($0.when) && !PageState.mentionsState($0.when) && PageState.holds($0.when, in: values, data: data) }
     }
 }

@@ -4,15 +4,17 @@ import CoreGraphics
 // Capacity, metrics and gauges (ADR 0003): the model and the metrics' types. Working them out is dottie.js's
 // (web/src/measure.ts), run in JavaScriptCore by SimulationEngine (ADR 0004).
 
-/// Shows one metric (ADR 0003). The element it's on is drawn, when the page is posed, as plain paths and a label.
+/// Shows one metric or data series (ADRs 0003, 0009). The element it's on is drawn, when the page is posed, as plain paths and a label.
 public struct Gauge: Codable, Equatable, Sendable {
-    public enum Style: String, Codable, Sendable, CaseIterable { case number, bar, dial, slots }
+    public enum Style: String, Codable, Sendable, CaseIterable { case number, bar, dial, slots, line, area }
 
-    /// One of `PageState.metricNames`.
+    /// One of `PageState.metricNames`, or empty when bound to a `series`.
     public var metric: String
-    /// The element or flow it measures.
+    /// The element or flow it measures (zero UUID when bound to a `series`).
     public var of: UUID
-    /// The value a full bar or dial, or every square of slots, stands for; nil is 1 for load, else the target's capacity, else the value.
+    /// A `table.column` data series to plot or read instead of a simulation metric (ADR 0009).
+    public var series: String?
+    /// The value a full bar, dial, chart or every square of slots stands for; nil is 1 for load, else the target's capacity, else the value.
     public var max: Double?
     /// At or past these it turns amber, and red.
     public var warn: Double?
@@ -21,9 +23,13 @@ public struct Gauge: Codable, Equatable, Sendable {
     /// What it's called; nil names the metric and its target.
     public var label: String?
 
-    public init(metric: String, of: UUID, max: Double? = nil, warn: Double? = nil, alarm: Double? = nil,
-                style: Style? = nil, label: String? = nil) {
-        self.metric = metric; self.of = of; self.max = max; self.warn = warn; self.alarm = alarm
+    public static let noTarget = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+    enum CodingKeys: String, CodingKey { case metric, of, series, max, warn, alarm, style, label }
+
+    public init(metric: String = "", of: UUID = Gauge.noTarget, series: String? = nil, max: Double? = nil,
+                warn: Double? = nil, alarm: Double? = nil, style: Style? = nil, label: String? = nil) {
+        self.metric = metric; self.of = of; self.series = series?.isEmpty == true ? nil : series
+        self.max = max; self.warn = warn; self.alarm = alarm
         self.style = style; self.label = label
     }
 
@@ -31,12 +37,24 @@ public struct Gauge: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         metric = ((try? c.decodeIfPresent(String.self, forKey: .metric)) ?? nil) ?? ""
-        of = ((try? c.decodeIfPresent(String.self, forKey: .of)) ?? nil).flatMap(UUID.init(uuidString:))
-            ?? UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+        of = ((try? c.decodeIfPresent(String.self, forKey: .of)) ?? nil).flatMap(UUID.init(uuidString:)) ?? Self.noTarget
+        series = ((try? c.decodeIfPresent(String.self, forKey: .series)) ?? nil).flatMap { $0.isEmpty ? nil : $0 }
         func number(_ k: CodingKeys) -> Double? { ((try? c.decodeIfPresent(Double.self, forKey: k)) ?? nil).flatMap { $0.isFinite ? $0 : nil } }
         max = number(.max); warn = number(.warn); alarm = number(.alarm)
         style = (try? c.decodeIfPresent(Style.self, forKey: .style)) ?? nil
         label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? nil
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        if !metric.isEmpty { try c.encode(metric, forKey: .metric) }
+        if of != Self.noTarget { try c.encode(of, forKey: .of) }
+        try c.encodeIfPresent(series, forKey: .series)
+        try c.encodeIfPresent(max, forKey: .max)
+        try c.encodeIfPresent(warn, forKey: .warn)
+        try c.encodeIfPresent(alarm, forKey: .alarm)
+        try c.encodeIfPresent(style, forKey: .style)
+        try c.encodeIfPresent(label, forKey: .label)
     }
 }
 
@@ -92,6 +110,8 @@ public struct FrameMetrics: Equatable, Sendable {
     /// but reaches nothing has none.
     public var routes: [UUID: [FlowRoute]] = [:]
     public var flows: [UUID: FlowMetrics] = [:]
+    /// Per stateful element, its current autonomous state name in this frame (ADR 0009).
+    public var states: [UUID: String] = [:]
     /// What a player carries over when the state changes: how much each flow's queue at each shape holds
     /// (`DottieDocument.queueKey`), so it drains from there, and each gauge's reading (`gaugeKey`), so it eases from
     /// there to the new one.
@@ -199,23 +219,74 @@ extension DiagramOps {
     /// Adds a gauge showing `metric` of the element or flow `of` (ADR 0003): a clean rectangle that every renderer
     /// draws as a number, bar, dial or slots (a grid of squares, one per unit, colored by the flows that fill it). Returns it.
     @discardableResult
-    public static func addGauge(_ doc: inout DottieDocument, metric: String, of: UUID, frame: CGRect, style: Gauge.Style? = nil,
+    public static func addGauge(_ doc: inout DottieDocument, metric: String = "", of: UUID = Gauge.noTarget,
+                                series: String? = nil, frame: CGRect, style: Gauge.Style? = nil,
                                 max: Double? = nil, warn: Double? = nil, alarm: Double? = nil, label: String? = nil) throws -> Element {
-        guard PageState.metricNames.contains(metric) else {
-            throw OpsError.invalid("'metric' is one of \(PageState.metricNames.joined(separator: ", ")), got '\(metric)'")
+        if let ref = series, !ref.isEmpty {
+            let parts = ref.split(separator: ".", maxSplits: 1).map(String.init)
+            guard parts.count == 2, PageState.isName(parts[0]), PageState.isName(parts[1]) else {
+                throw OpsError.invalid("'series' must be \"table.column\", got '\(ref)'")
+            }
+        } else {
+            guard PageState.metricNames.contains(metric) else {
+                throw OpsError.invalid("'metric' is one of \(PageState.metricNames.joined(separator: ", ")), got '\(metric)'")
+            }
+            guard doc.elements.contains(where: { $0.id == of }) || (doc.flows ?? []).contains(where: { $0.id == of }) else {
+                throw OpsError.notFound("No element or flow \(of.uuidString) to measure")
+            }
         }
-        guard doc.elements.contains(where: { $0.id == of }) || (doc.flows ?? []).contains(where: { $0.id == of }) else {
-            throw OpsError.notFound("No element or flow \(of.uuidString) to measure")
-        }
-        let w = frame.width > 0 ? frame.width : 160, h = frame.height > 0 ? frame.height : (style == .dial ? 110 : 80)
+        let w = frame.width > 0 ? frame.width : (style == .line || style == .area ? 220 : 160)
+        let h = frame.height > 0 ? frame.height : (style == .dial || style == .line || style == .area ? 110 : 80)
         var s = Style()
         s.roughness = 0; s.fill = RGBA(r: 1, g: 1, b: 1); s.fillStyle = .solid; s.stroke = RGBA(r: 0.8, g: 0.82, b: 0.85); s.strokeWidth = 1
         s.textColor = RGBA.black
         var e = Element(kind: .rectangle, frame: CGRect(x: frame.minX, y: frame.minY, width: w, height: h), style: s,
                         layerID: doc.layers.first?.id ?? UUID())
-        e.gauge = Gauge(metric: metric, of: of, max: max, warn: warn, alarm: alarm, style: style, label: label)
+        e.gauge = Gauge(metric: metric, of: of, series: series, max: max, warn: warn, alarm: alarm, style: style, label: label)
         doc.elements.append(e)
         return e
+    }
+
+    /// Sets or removes a named numeric data table on the page (`DottieDocument.data`, ADR 0009).
+    public static func setData(_ doc: inout DottieDocument, name: String, table: DataTable?) throws {
+        guard PageState.isName(name) else {
+            throw OpsError.invalid("A data table name is a letter or _, then letters, digits or _; got '\(name)'")
+        }
+        var tables = doc.data ?? [:]
+        tables[name] = table
+        doc.data = tables.isEmpty ? nil : tables
+    }
+
+    /// Sets or removes an element's autonomous state machine (`Element.states`, ADR 0009).
+    public static func setStates(_ doc: inout DottieDocument, of id: UUID, states: ElementStates?) throws {
+        guard let i = doc.elements.firstIndex(where: { $0.id == id }) else {
+            throw OpsError.notFound("No element \(id.uuidString)")
+        }
+        if let states {
+            guard !states.initial.isEmpty else { throw OpsError.invalid("Element states need an 'initial' state name") }
+            for r in states.rules {
+                guard !r.to.isEmpty else { throw OpsError.invalid("Each state rule needs a 'to' state name") }
+                if let w = r.when { _ = try PageState.checked(w, metrics: true) }
+            }
+        }
+        doc.elements[i].states = states
+    }
+
+    /// Sets or removes a shape repeater (`Element.repeat`, ADR 0009): repeats the prototype element from a page data
+    /// table or fixed count, arranged in a row/column/grid or by expressions over the row's columns and `index`.
+    public static func setRepeat(_ doc: inout DottieDocument, of id: UUID, repeat spec: ElementRepeat?) throws {
+        guard let i = doc.elements.firstIndex(where: { $0.id == id }) else {
+            throw OpsError.notFound("No element \(id.uuidString)")
+        }
+        if let spec {
+            guard spec.data != nil || spec.count != nil else {
+                throw OpsError.invalid("A repeater needs 'data' (table name) or 'count'")
+            }
+            for expr in [spec.x, spec.y, spec.width, spec.height, spec.opacity, spec.when].compactMap({ $0 }) {
+                _ = try PageState.checked(expr)
+            }
+        }
+        doc.elements[i].repeat = spec
     }
 
     /// One line per element and flow with something to show, at the starting values: for a listing or a step of

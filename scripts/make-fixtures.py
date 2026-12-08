@@ -925,7 +925,38 @@ def flows():
     own.animate(2, fps=10)
     own.extra = {"variables": {"time": 5}}
     own.add("text", 20, 20, 200, 30, text="time is {time}")
-    write(EDGE / "flows.dottie", [p, q, c, sp, cap, qp, tp, rp, own])
+    # Explainer (ADR 0009): data table, crowd flow, autonomous element states, line/area history charts, scene caption + focus.
+    ex = Page("Explainer")
+    ex.animate(2, fps=10)
+    edge = ex.add("rectangle", 20, 120, 90, 56, text="edge")
+    rust = ex.add("rectangle", 200, 60, 110, 60, text="rust ({state})", anchor="rust", capacity=50,
+                  states={"initial": "closed", "rules": [
+                      {"from": "closed", "to": "open", "when": "load >= 0.9"},
+                      {"from": "open", "to": "half_open", "after": 0.6},
+                  ]},
+                  overrides=[{"when": "state(open)", "stroke": rgba(0.86, 0.15, 0.15), "offline": True}])
+    ruby = ex.add("rectangle", 200, 180, 110, 60, text="ruby")
+    ex.connect(edge, rust); ex.connect(edge, ruby)
+    ex.add("text", 20, 12, 420, 28, text="{caption} · p50 {round(series(sale.p50))}ms")
+    ex.add("rectangle", 360, 40, 210, 100, gauge={"series": "sale.rps", "style": "area", "warn": 40, "alarm": 60, "label": "sale rps"},
+           style=style(roughness=0))
+    ex.add("rectangle", 360, 160, 210, 100, gauge={"metric": "load", "of": rust, "style": "line", "label": "rust load"},
+           style=style(roughness=0))
+    # Repeated shapes (ADR 0009): data-driven bars appearing as time passes + a count-based shard grid.
+    ex.add("rectangle", 20, 275, 48, 28, text="{rps}", style=style(roughness=0),
+           repeat={"data": "sale", "layout": "row", "gap": 10, "when": "t <= time"})
+    ex.add("rectangle", 360, 275, 46, 26, text="S{index + 1}", style=style(roughness=0),
+           repeat={"count": 4, "layout": "grid", "columns": 2, "gap": 8})
+    ex.timeline["markers"] = [
+        {"t": 0, "name": "Warmup", "caption": "Steady traffic"},
+        {"t": 1, "name": "Spike", "caption": "Flash sale trips breaker", "focus": [edge, rust]},
+    ]
+    ex.extra = {
+        "data": {"sale": {"columns": ["t", "rps", "p50"], "rows": [[0, 10, 14], [0.8, 55, 19], [1.4, 70, 24], [2, 20, 15]]}},
+        "flows": [{"id": uid(), "from": edge, "to": [rust, ruby], "every": 0.25, "volume": "series(sale.rps)",
+                   "style": "crowd", "width": 16, "color": rgba(0.18, 0.44, 0.87)}],
+    }
+    write(EDGE / "flows.dottie", [p, q, c, sp, cap, qp, tp, rp, own, ex])
 
 
 def links():

@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="598" height="371" viewBox="-4 -12 598 371">
+<rect x="-4" y="-12" width="598" height="371" fill="#ffffff"/>
+<path d="M20 120 L110 120 L110 176 L20 176 Z" fill="none" stroke="#1f1f21" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="65" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="18" fill="#1f1f21" text-anchor="middle"><tspan x="65" y="154.48">edge</tspan></text>
+<path d="M200 60 L310 60 L310 120 L200 120 Z" fill="none" stroke="#1f1f21" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="255" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="18" fill="#1f1f21" text-anchor="middle"><tspan x="255" y="96.48">rust (closed)</tspan></text>
+<path d="M200 180 L310 180 L310 240 L200 240 Z" fill="none" stroke="#1f1f21" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="255" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="18" fill="#1f1f21" text-anchor="middle"><tspan x="255" y="216.48">ruby</tspan></text>
+<path d="M110 134.26 L200 106.79 M190.12 105.27 L200 106.79 M192.65 113.57 L200 106.79" fill="none" stroke="#1f1f21" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M110 162.68 L200 192.05 M192.78 185.13 L200 192.05 M190.09 193.38 L200 192.05" fill="none" stroke="#1f1f21" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="20" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="18" fill="#1f1f21"><tspan x="20" y="29.28">Steady traffic · p50 14ms</tspan></text>
+<path d="M360 40 C430 40 500 40 570 40 C570 73.33 570 106.67 570 140 C500 140 430 140 360 140 C360 106.67 360 73.33 360 40 Z" fill="none" stroke="#1f1f21" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="465" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="18" fill="#1f1f21" text-anchor="middle"><tspan x="465" y="62.98">sale rps · 10</tspan></text>
+<path d="M370 130 C433.33 130 496.67 130 560 130" fill="none" stroke="#e5e7eb" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M370 98.57 C433.33 98.57 496.67 98.57 560 98.57" fill="none" stroke="#d97706" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M370 82.86 C433.33 82.86 496.67 82.86 560 82.86" fill="none" stroke="#dc2626" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M373.5 122.14 C373.5 124.08 371.93 125.64 370 125.64 C368.07 125.64 366.5 124.08 366.5 122.14 C366.5 120.21 368.07 118.64 370 118.64 C371.93 118.64 373.5 120.21 373.5 122.14 Z" fill="#16a34a" stroke="none"/>
+<path d="M373.5 122.14 C373.5 124.08 371.93 125.64 370 125.64 C368.07 125.64 366.5 124.08 366.5 122.14 C366.5 120.21 368.07 118.64 370 118.64 C371.93 118.64 373.5 120.21 373.5 122.14 Z" fill="none" stroke="#16a34a" stroke-width="0.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M360 160 C430 160 500 160 570 160 C570 193.33 570 226.67 570 260 C500 260 430 260 360 260 C360 226.67 360 193.33 360 160 Z" fill="none" stroke="#1f1f21" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="465" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="18" fill="#1f1f21" text-anchor="middle"><tspan x="465" y="182.98">rust load · 20%</tspan></text>
+<path d="M370 250 C433.33 250 496.67 250 560 250" fill="none" stroke="#e5e7eb" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M370 211.5 C433.33 211.5 496.67 211.5 560 211.5" fill="none" stroke="#d97706" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M370 200.5 C433.33 200.5 496.67 200.5 560 200.5" fill="none" stroke="#dc2626" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M373.5 239 C373.5 240.93 371.93 242.5 370 242.5 C368.07 242.5 366.5 240.93 366.5 239 C366.5 237.07 368.07 235.5 370 235.5 C371.93 235.5 373.5 237.07 373.5 239 Z" fill="#16a34a" stroke="none"/>
+<path d="M373.5 239 C373.5 240.93 371.93 242.5 370 242.5 C368.07 242.5 366.5 240.93 366.5 239 C366.5 237.07 368.07 235.5 370 235.5 C371.93 235.5 373.5 237.07 373.5 239 Z" fill="none" stroke="#16a34a" stroke-width="0.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M20 275 L68 275 L68 303 L20 303 Z" fill="none" stroke="#1f1f21" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="44" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="18" fill="#1f1f21" text-anchor="middle"><tspan x="44" y="295.48">10</tspan></text>
+<path d="M360 275 L406 275 L406 301 L360 301 Z" fill="none" stroke="#1f1f21" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="383" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="18" fill="#1f1f21" text-anchor="middle"><tspan x="383" y="294.48">S1</tspan></text>
+<path d="M414 275 L460 275 L460 301 L414 301 Z" fill="none" stroke="#1f1f21" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="437" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="18" fill="#1f1f21" text-anchor="middle"><tspan x="437" y="294.48">S2</tspan></text>
+<path d="M360 309 L406 309 L406 335 L360 335 Z" fill="none" stroke="#1f1f21" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="383" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="18" fill="#1f1f21" text-anchor="middle"><tspan x="383" y="328.48">S3</tspan></text>
+<path d="M414 309 L460 309 L460 335 L414 335 Z" fill="none" stroke="#1f1f21" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="437" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="18" fill="#1f1f21" text-anchor="middle"><tspan x="437" y="328.48">S4</tspan></text>
+<path d="M112.6 134.59 C112.6 135.98 111.48 137.09 110.1 137.09 C108.72 137.09 107.6 135.98 107.6 134.59 C107.6 133.21 108.72 132.09 110.1 132.09 C111.48 132.09 112.6 133.21 112.6 134.59 Z" fill="#2e70de" stroke="none"/>
+<path d="M112.6 134.59 C112.6 135.98 111.48 137.09 110.1 137.09 C108.72 137.09 107.6 135.98 107.6 134.59 C107.6 133.21 108.72 132.09 110.1 132.09 C111.48 132.09 112.6 133.21 112.6 134.59 Z" fill="none" stroke="#2e70de" stroke-width="0.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -152,18 +152,58 @@ export interface Element {
   containerID?: string | null;
   /** On a rectangle: it's a container. Its title band is its `labelRect`, kept by the app, so drawing needs nothing more. */
   container?: { fixed: boolean | null; lanes: "rows" | "columns" | null } | null;
-  /** Shows a metric; drawn as plain paths and a label when the page is posed (metrics.ts). */
+  /** Shows a metric or data series; drawn as plain paths and a label when the page is posed (metrics.ts). */
   gauge?: Gauge | null;
+  /** Autonomous per-element state machine (ADR 0009). */
+  states?: ElementStates | null;
+  /** Repeats this element from a page `data` table or fixed `count` (ADR 0009). */
+  repeat?: ElementRepeat | null;
 }
 
-/** A metric shown in an element's frame (Gauge, ADR 0003). */
+/** Repeats a prototype element from a page `data` table or fixed `count` (ElementRepeat, ADR 0009). */
+export interface ElementRepeat {
+  data: string | null;
+  count: number | null;
+  layout: "row" | "column" | "grid" | null;
+  gap: number | null;
+  columns: number | null;
+  x: string | null;
+  y: string | null;
+  width: string | null;
+  height: string | null;
+  opacity: string | null;
+  when: string | null;
+}
+
+/** One transition of an element's autonomous state machine (StateRule, ADR 0009). */
+export interface StateRule {
+  from: string | null;
+  to: string;
+  when: string | null;
+  after: number | null;
+}
+
+/** Autonomous per-element state machine (ElementStates, ADR 0009). */
+export interface ElementStates {
+  initial: string;
+  rules: StateRule[];
+}
+
+/** A named numeric data table on a page (DataTable, ADR 0009). */
+export interface DataTable {
+  columns: string[];
+  rows: number[][];
+}
+
+/** A metric or data series shown in an element's frame (Gauge, ADRs 0003, 0009). */
 export interface Gauge {
   metric: string;
   of: string;
+  series?: string | null;
   max: number | null;
   warn: number | null;
   alarm: number | null;
-  style: "number" | "bar" | "dial" | "slots" | null;
+  style: "number" | "bar" | "dial" | "slots" | "line" | "area" | null;
   label: string | null;
 }
 
@@ -204,7 +244,13 @@ export interface Track {
 
 export interface CameraKey { t: number; x: number; y: number; width: number; height: number; ease: Ease | null }
 /** A scene; `loop` plays it round until something leaves it, instead of stopping on it (Marker.loop). */
-export interface Marker { t: number; name: string; loop: boolean | null }
+export interface Marker {
+  t: number;
+  name: string;
+  loop: boolean | null;
+  caption?: string | null;
+  focus?: string[] | null;
+}
 
 export interface Timeline {
   fps: number;
@@ -233,6 +279,8 @@ export interface Page {
   variables: Record<string, Var> | null;
   /** Traffic routed over the connectors drawn in each frame (DottieDocument.flows; see flows.ts). */
   flows: Flow[] | null;
+  /** Named numeric data tables read by `series(...)`, `step(...)` and gauges (ADR 0009). */
+  data?: Record<string, DataTable> | null;
 }
 
 /** Traffic from one shape to the first of `to` it can reach (Flow, ADR 0002). Numbers left null take defaults. */
@@ -252,6 +300,10 @@ export interface Flow {
   volume: number | string | null;
   /** Its volume, and destinations, while a condition holds, the last that holds winning. */
   overrides?: FlowOverride[] | null;
+  /** How traffic is drawn: `packets` (default) or `crowd` (ADR 0009). */
+  style?: "packets" | "crowd" | null;
+  /** Lateral spread in points for `crowd` flows; null is 18. */
+  width?: number | null;
 }
 
 /** A flow's volume (a number or an expression) and destinations while `when` holds (FlowOverride). */
@@ -288,8 +340,9 @@ const EASES: readonly string[] = ["linear", "easeIn", "easeOut", "easeInOut", "h
  * in a file is newer than this version and is reported in `warnings`. */
 export const KNOWN_FIELDS: Record<string, readonly string[]> = {
   file: ["version", "pages", "images"],
-  page: ["id", "name", "layers", "elements", "theme", "customTheme", "logic", "guidesX", "guidesY", "guidesLocked", "timeline", "symbols", "variables", "flows"],
-  flow: ["id", "from", "to", "every", "speed", "color", "size", "when", "spread", "volume", "overrides"],
+  page: ["id", "name", "layers", "elements", "theme", "customTheme", "logic", "guidesX", "guidesY", "guidesLocked", "timeline", "symbols", "variables", "flows", "data"],
+  dataTable: ["columns", "rows"],
+  flow: ["id", "from", "to", "every", "speed", "color", "size", "when", "spread", "volume", "overrides", "style", "width"],
   flowOverride: ["when", "volume", "to"],
   symbol: ["id", "name", "width", "height", "layers", "elements", "timeline", "button", "params"],
   layer: ["id", "name", "visible", "locked"],
@@ -300,9 +353,12 @@ export const KNOWN_FIELDS: Record<string, readonly string[]> = {
   paletteColor: ["name", "color"],
   element: ["id", "kind", "x", "y", "width", "height", "style", "seed", "layerID", "text", "connector", "groupID", "points",
     "path", "subpaths", "evenOdd", "rotation", "link", "url", "anchor", "click", "hover", "when", "overrides", "symbol", "playback", "offset", "args", "image", "reveal",
-    "ports", "labelRect", "extension", "capacity", "delay", "queue", "gauge", "containerID", "container"],
+    "ports", "labelRect", "extension", "capacity", "delay", "queue", "gauge", "states", "repeat", "containerID", "container"],
+  elementStates: ["initial", "rules"],
+  stateRule: ["from", "to", "when", "after"],
+  elementRepeat: ["data", "count", "layout", "gap", "columns", "x", "y", "width", "height", "opacity", "when"],
   container: ["fixed", "lanes"],
-  gauge: ["metric", "of", "max", "warn", "alarm", "style", "label"],
+  gauge: ["metric", "of", "series", "max", "warn", "alarm", "style", "label"],
   strokePoint: ["x", "y"],
   subpath: ["closed", "coords"],
   inlineImage: ["data", "format"],
@@ -318,7 +374,7 @@ export const KNOWN_FIELDS: Record<string, readonly string[]> = {
   follow: ["path", "start", "end", "ease", "reverse", "orient", "laps"],
   repeat: ["start", "end", "count"],
   cameraKey: ["t", "x", "y", "width", "height", "ease"],
-  marker: ["t", "name", "loop"],
+  marker: ["t", "name", "loop", "caption", "focus"],
   click: ["scene", "url", "set", "toggle", "reset", "run"],
   hover: ["stroke", "fill", "opacity"],
   override: ["when", "stroke", "fill", "textColor", "opacity", "strokeWidth", "dash", "text", "reroute", "offline", "cost", "capacity", "delay"],
@@ -539,9 +595,46 @@ class Reader {
       delay: num(v.delay) ?? null,
       queue: v.queue === true ? true : null,
       gauge: this.gauge(v.gauge),
+      states: this.elementStates(v.states),
+      repeat: this.elementRepeat(v.repeat),
       containerID: uuid(v.containerID) ?? null,
       container: this.container(v.container),
     };
+  }
+
+  elementRepeat(v: unknown): ElementRepeat | null {
+    if (!isObj(v)) return null;
+    this.fields(v, "elementRepeat");
+    const nonEmpty = (x: unknown): string | null => { const s = str(x); return s && s.length > 0 ? s : null; };
+    const count = num(v.count), cols = num(v.columns), gap = num(v.gap), layout = str(v.layout);
+    return {
+      data: nonEmpty(v.data),
+      count: count !== undefined ? Math.min(Math.max(Math.trunc(count), 0), 200) : null,
+      layout: layout === "row" || layout === "column" || layout === "grid" ? layout : null,
+      gap: gap !== undefined ? gap : null,
+      columns: cols !== undefined ? Math.max(1, Math.trunc(cols)) : null,
+      x: nonEmpty(v.x), y: nonEmpty(v.y), width: nonEmpty(v.width), height: nonEmpty(v.height),
+      opacity: nonEmpty(v.opacity), when: nonEmpty(v.when),
+    };
+  }
+
+  elementStates(v: unknown): ElementStates | null {
+    if (!isObj(v)) return null;
+    this.fields(v, "elementStates");
+    const initial = str(v.initial) ?? "";
+    const rules = Array.isArray(v.rules)
+      ? v.rules.filter(isObj).map((r): StateRule => {
+        this.fields(r, "stateRule");
+        const after = num(r.after);
+        return {
+          from: str(r.from) || null,
+          to: str(r.to) ?? "",
+          when: str(r.when) || null,
+          after: after !== undefined && after > 0 ? after : null,
+        };
+      })
+      : [];
+    return { initial, rules };
   }
 
   gauge(v: unknown): Gauge | null {
@@ -549,11 +642,13 @@ class Reader {
     this.fields(v, "gauge");
     const finite = (x: unknown): number | null => (typeof x === "number" && Number.isFinite(x) ? x : null);
     const style = str(v.style);
+    const series = str(v.series) || null;
     return {
       metric: str(v.metric) ?? "",
       of: typeof v.of === "string" && UUID.test(v.of) ? v.of.toUpperCase() : NO_ID,
+      series,
       max: finite(v.max), warn: finite(v.warn), alarm: finite(v.alarm),
-      style: style === "number" || style === "bar" || style === "dial" || style === "slots" ? style : null,
+      style: style === "number" || style === "bar" || style === "dial" || style === "slots" || style === "line" || style === "area" ? style : null,
       label: str(v.label) ?? null,
     };
   }
@@ -736,8 +831,15 @@ class Reader {
     if (camera) stableSortBy(camera, (c) => c.t);
     const markers = Array.isArray(v.markers)
       ? v.markers.filter(isObj).flatMap((m): Marker[] => {
+        this.fields(m, "marker");
         const t = num(m.t);
-        return t !== undefined && t >= 0 ? [{ t, name: str(m.name) ?? "", loop: bool(m.loop) ?? null }] : [];
+        if (t === undefined || t < 0) return [];
+        const caption = str(m.caption) || null;
+        const focus = Array.isArray(m.focus)
+          ? m.focus.filter((x): x is string => typeof x === "string" && UUID.test(x)).map((x) => x.toUpperCase())
+          : null;
+        return [{ t, name: str(m.name) ?? "", loop: bool(m.loop) ?? null,
+          ...(caption ? { caption } : {}), ...(focus && focus.length > 0 ? { focus } : {}) }];
       })
       : null;
     if (markers) stableSortBy(markers, (m) => m.t);
@@ -774,7 +876,27 @@ class Reader {
       symbols: Array.isArray(v.symbols) ? v.symbols.map((x) => this.symbol(x, images)).filter((x): x is Symbol => x !== null) : null,
       variables: this.variables(v.variables),
       flows: Array.isArray(v.flows) ? v.flows.filter(isObj).map((f) => this.flow(f)) : null,
+      data: this.dataTables(v.data),
     };
+  }
+
+  dataTables(v: unknown): Record<string, DataTable> | null {
+    if (!isObj(v)) return null;
+    const out: Record<string, DataTable> = {};
+    for (const [k, raw] of Object.entries(v)) {
+      if (!isObj(raw)) continue;
+      this.fields(raw, "dataTable");
+      const columns = Array.isArray(raw.columns) ? raw.columns.filter((c): c is string => typeof c === "string") : [];
+      const n = columns.length;
+      const rows = n > 0 && Array.isArray(raw.rows)
+        ? raw.rows
+          .filter((r): r is number[] => Array.isArray(r) && r.length >= n && r.slice(0, n).every((x) => typeof x === "number" && Number.isFinite(x)))
+          .map((r) => r.slice(0, n))
+        : [];
+      rows.sort((a, b) => a[0] - b[0]);
+      out[k] = { columns, rows };
+    }
+    return Object.keys(out).length > 0 ? out : null;
   }
 
   /** As DottieKit reads one: a missing or bad id, source or destination sends nothing; bad destinations are dropped. */
@@ -801,6 +923,8 @@ class Reader {
           return { when: str(o.when) ?? "", volume: volume(o.volume), ...(to && to.length > 0 ? { to } : {}) };
         })
         : null,
+      style: f.style === "crowd" ? "crowd" : f.style === "packets" ? "packets" : null,
+      width: finite(f.width),
     };
   }
 }

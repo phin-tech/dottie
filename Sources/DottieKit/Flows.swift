@@ -29,11 +29,17 @@ public struct Flow: Codable, Equatable, Sendable, Identifiable {
     /// Instead of `volume`, an expression of the page's variables and `time` worked out each frame (ADR 0008), such
     /// as a ramp: `"clamp((time - 15) * 180, 0, 3400)"`. Saved as `volume`, a string.
     public var volumeExpression: String?
+    public enum Style: String, Codable, Sendable, CaseIterable { case packets, crowd }
+
     /// Its volume, or destinations, while a condition on the page's variables holds, the last that holds winning: a
     /// spike, peak season, a router sending a caller elsewhere.
     public var overrides: [FlowOverride]?
+    /// How traffic is drawn: `packets` (default) or `crowd` (dense jittered small marks batched into one path, ADR 0009).
+    public var style: Style?
+    /// Lateral ribbon width in points for `crowd` flows; nil is 18.
+    public var width: Double?
 
-    enum CodingKeys: String, CodingKey { case id, from, to, every, speed, color, size, when, spread, volume, overrides }
+    enum CodingKeys: String, CodingKey { case id, from, to, every, speed, color, size, when, spread, volume, overrides, style, width }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -43,13 +49,16 @@ public struct Flow: Codable, Equatable, Sendable, Identifiable {
         try c.encodeIfPresent(when, forKey: .when); try c.encodeIfPresent(spread, forKey: .spread)
         if let e = volumeExpression { try c.encode(e, forKey: .volume) } else { try c.encodeIfPresent(volume, forKey: .volume) }
         try c.encodeIfPresent(overrides, forKey: .overrides)
+        try c.encodeIfPresent(style, forKey: .style)
+        try c.encodeIfPresent(width, forKey: .width)
     }
 
     public init(id: UUID = UUID(), from: UUID, to: [UUID], every: Double? = nil, speed: Double? = nil,
-                color: RGBA? = nil, size: Double? = nil, when: String? = nil, spread: Bool? = nil, volume: Double? = nil) {
+                color: RGBA? = nil, size: Double? = nil, when: String? = nil, spread: Bool? = nil, volume: Double? = nil,
+                style: Style? = nil, width: Double? = nil) {
         self.id = id; self.from = from; self.to = to; self.every = every; self.speed = speed
         self.color = color; self.size = size; self.when = when; self.spread = spread == true ? true : nil
-        self.volume = volume
+        self.volume = volume; self.style = style == .packets ? nil : style; self.width = width
     }
 
     // Lenient, like the rest of the format: a flow with a missing or bad id, source or destination loads and sends
@@ -68,6 +77,8 @@ public struct Flow: Codable, Equatable, Sendable, Identifiable {
         volume = number(.volume)
         volumeExpression = (try? c.decodeIfPresent(String.self, forKey: .volume)) ?? nil
         overrides = ((try? c.decodeIfPresent([FlowOverride].self, forKey: .overrides)) ?? nil).flatMap { $0.isEmpty ? nil : $0 }
+        style = (try? c.decodeIfPresent(Style.self, forKey: .style)) ?? nil
+        width = number(.width)
     }
 
     public static let defaultEvery = 0.5, defaultSpeed = 160.0, defaultSize = 12.0
@@ -134,6 +145,7 @@ extension DiagramOps {
     public static func addFlow(_ doc: inout DottieDocument, from: UUID, to: [UUID], every: Double? = nil, speed: Double? = nil,
                                color: RGBA? = nil, size: Double? = nil, when: String? = nil, spread: Bool? = nil,
                                volume: Double? = nil, volumeExpression: String? = nil, overrides: [FlowOverride]? = nil,
+                               style: Flow.Style? = nil, width: Double? = nil,
                                replacing: UUID? = nil) throws -> Flow {
         let shapes = Set(doc.elements.filter { $0.kind != .connector }.map(\.id))
         guard shapes.contains(from) else { throw OpsError.notFound("Traffic leaves from a shape on the page; no shape \(from.uuidString)") }
@@ -162,7 +174,8 @@ extension DiagramOps {
         if doc.timeline == nil { doc.timeline = Timeline(duration: 4) }
         let duration = max(doc.timeline!.duration, 0.05)
         var flow = Flow(id: replacing ?? UUID(), from: from, to: to, every: nil, speed: speed, color: color, size: size, when: condition, spread: spread,
-                        volume: volume.flatMap { $0.isFinite ? max($0, 0) : nil })
+                        volume: volume.flatMap { $0.isFinite ? max($0, 0) : nil },
+                        style: style, width: width.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil })
         flow.volumeExpression = checkedExpression
         flow.overrides = checkedOverrides.flatMap { $0.isEmpty ? nil : $0 }
         if let every, every.isFinite, every > 0 {
