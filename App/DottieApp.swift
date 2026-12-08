@@ -19,6 +19,7 @@ struct DottieApp: App {
         #endif
         LiveServer.shared.start()
         AppearanceMode.stored.apply()
+        DottieTips.configure()
         ScriptLibrary.refreshTypes()
         ExtensionHost.shared.start()
     }

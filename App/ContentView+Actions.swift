@@ -174,7 +174,8 @@ extension ContentView {
             isDesignMode: canvasMode == .design,
             toggleDesignMode: { setCanvasMode(canvasMode == .design ? .edit : .design) },
             openCommandPalette: { showCommandPalette.toggle() },
-            openPageOverview: { withAnimation(.spring(duration: 0.22, bounce: 0.08)) { showPageOverview.toggle() } })
+            openPageOverview: { withAnimation(.spring(duration: 0.22, bounce: 0.08)) { showPageOverview.toggle() } },
+            openOnboarding: { showOnboarding = true })
     }
 
     /// An animation edit that can fail or do nothing: beeps instead of committing in either case.

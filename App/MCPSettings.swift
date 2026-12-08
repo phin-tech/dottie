@@ -7,11 +7,13 @@ import DottieKit
 struct MCPSettings: View {
     @AppStorage(Pref.mcpBinaryPath) private var customPath = ""
     @ObservedObject private var customTools = CustomToolHost.shared
+    @State private var clientRefresh = 0
+    @State private var clientMessage: String?
 
-    private static let skillInstallCommand = "npx skills add phin-tech/dottie"
+    static let skillInstallCommand = "npx skills add phin-tech/dottie"
 
     /// Bundled helper inside `Dottie.app`, with SwiftPM build fallbacks in Debug builds.
-    private static var guessedPath: String {
+    static var guessedPath: String {
         let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/dottie-mcp").path
         #if DEBUG
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -26,12 +28,23 @@ struct MCPSettings: View {
         #endif
     }
 
+    static var resolvedBinaryPath: String {
+        let custom = UserDefaults.standard.string(forKey: Pref.mcpBinaryPath) ?? ""
+        return custom.isEmpty ? guessedPath : custom
+    }
+
+    static func claudeAddCommand(for path: String = resolvedBinaryPath) -> String {
+        "claude mcp add dottie -- \(shellQuoted(path))"
+    }
+
+    static func jsonConfig(for path: String = resolvedBinaryPath) -> String {
+        "{\n  \"mcpServers\": {\n    \"dottie\": { \"command\": \(jsonQuoted(path)) }\n  }\n}"
+    }
+
     private var binaryPath: String { customPath.isEmpty ? Self.guessedPath : customPath }
     private var binaryExists: Bool { FileManager.default.isExecutableFile(atPath: binaryPath) }
-    private var addCommand: String { "claude mcp add dottie -- \(shellQuoted(binaryPath))" }
-    private var jsonConfig: String {
-        "{\n  \"mcpServers\": {\n    \"dottie\": { \"command\": \(jsonQuoted(binaryPath)) }\n  }\n}"
-    }
+    private var addCommand: String { Self.claudeAddCommand(for: binaryPath) }
+    private var jsonConfig: String { Self.jsonConfig(for: binaryPath) }
 
     var body: some View {
         Form {
@@ -82,6 +95,43 @@ struct MCPSettings: View {
             }
 
             Section("Add to an MCP client") {
+                let _ = clientRefresh
+                let detected = MCPClientTarget.allCases.filter(\.isInstalled)
+                ForEach(detected) { target in
+                    let configured = target.isConfigured
+                    HStack(spacing: 8) {
+                        Image(systemName: target.symbol)
+                            .foregroundStyle(target.isGateway ? Color.accentColor : .secondary)
+                            .frame(width: 16)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(target.name)
+                            Text(target.subtitle)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if configured {
+                            Label("Added", systemImage: "checkmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.green)
+                        }
+                        Button(configured ? "Update" : "Add") {
+                            do {
+                                clientMessage = try target.install(binaryPath: binaryPath)
+                            } catch {
+                                clientMessage = "Could not update \(target.name): \(error.localizedDescription)"
+                            }
+                            clientRefresh += 1
+                        }
+                        .controlSize(.small)
+                        .disabled(!binaryExists)
+                    }
+                }
+                if let clientMessage {
+                    Text(clientMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 SnippetRow(title: "Claude Code", text: addCommand)
                 SnippetRow(title: "JSON config (Claude Desktop and others)", text: jsonConfig)
             }
@@ -134,11 +184,11 @@ struct MCPSettings: View {
         if panel.runModal() == .OK, let url = panel.url { customPath = url.path }
     }
 
-    private func shellQuoted(_ s: String) -> String {
+    static func shellQuoted(_ s: String) -> String {
         s.contains(where: { " '\"\\$`".contains($0) }) ? "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" : s
     }
 
-    private func jsonQuoted(_ s: String) -> String {
+    static func jsonQuoted(_ s: String) -> String {
         (try? JSONEncoder().encode(s)).flatMap { String(data: $0, encoding: .utf8) } ?? "\"\(s)\""
     }
 }

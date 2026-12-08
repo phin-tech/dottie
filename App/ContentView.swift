@@ -1,4 +1,5 @@
 import SwiftUI
+import TipKit
 import DottieKit
 import TypecaseAgentKit
 import UniformTypeIdentifiers
@@ -29,6 +30,8 @@ struct ContentView: View {
     @State private var designPopoverOffset: CGSize = .zero
     @State var showCommandPalette = false
     @State var showPageOverview = false
+    @State var showOnboarding = false
+    @AppStorage(Pref.hasCompletedOnboarding) private var hasCompletedOnboarding = false
     @AppStorage(Pref.showRulers) private var showRulers = false
     @AppStorage(Pref.showGrid) private var showGrid = true
     @AppStorage(Pref.gridStyle) private var gridStyleRaw = CanvasGridStyle.dots.rawValue
@@ -525,6 +528,7 @@ struct ContentView: View {
                 .labelsHidden()
                 .frame(width: 118)
                 .help("Switch between Edit and Design mode (⇧⌘D)")
+                .popoverTip(DesignModeTip(), arrowEdge: .bottom)
             }
             ToolbarItem(id: "tools", placement: .principal) {
                 if canvasMode == .edit {
@@ -542,6 +546,7 @@ struct ContentView: View {
                     Label("Commands", systemImage: "command")
                 }
                 .help("Command Palette (⌘K)")
+                .popoverTip(CommandPaletteTip(), arrowEdge: .bottom)
             }
             ToolbarItem(id: "export", placement: .primaryAction) {
                 Menu {
@@ -578,6 +583,7 @@ struct ContentView: View {
                     }
                     .tint(.accentColor)
                     .help(showAgentPanel ? "Hide Agent (⌥⌘A)" : "Show Agent (⌥⌘A)")
+                    .popoverTip(AgentPanelTip(), arrowEdge: .bottom)
                 }
             }
             ToolbarItem(id: "inspector", placement: .primaryAction) {
@@ -615,6 +621,19 @@ struct ContentView: View {
             registerDebugHooks()
             UpdateChecker.shared.start()
             followPendingAnchor()
+            if !hasCompletedOnboarding && ProcessInfo.processInfo.environment["DOTTIE_LIVE_SOCKET"] == nil {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    showOnboarding = true
+                }
+            }
+        }
+        .sheet(isPresented: $showOnboarding, onDismiss: {
+            hasCompletedOnboarding = true
+        }) {
+            OnboardingView(agentHost: agentHost) {
+                hasCompletedOnboarding = true
+                showOnboarding = false
+            }
         }
         .onDisappear {
             agentHost.shutdown()
@@ -904,6 +923,9 @@ extension ContentView {
         })
         list.append(PaletteAction(id: "view.pageOverview", title: "Page Overview", category: "View", symbol: "square.grid.2x2", shortcut: "⇧⌘P") {
             withAnimation(.spring(duration: 0.22, bounce: 0.08)) { showPageOverview = true }
+        })
+        list.append(PaletteAction(id: "app.onboarding", title: "Welcome & Setup…", category: "Help", symbol: "hand.wave", shortcut: nil) {
+            showOnboarding = true
         })
         list.append(PaletteAction(id: "view.library", title: showLibrary ? "Hide Library" : "Show Library", category: "View", symbol: "books.vertical", shortcut: "⌥⌘L") {
             withAnimation(.snappy(duration: 0.18)) { showLibrary.toggle() }

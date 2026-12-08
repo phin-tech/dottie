@@ -101,6 +101,12 @@ struct DottieCommands: Commands {
         CommandGroup(after: .appInfo) {
             Button("Check for Updates…") { UpdateChecker.shared.checkForUpdates() }
         }
+        CommandGroup(after: .help) {
+            Divider()
+            Button("Welcome & Setup…") { editor?.openOnboarding() }
+                .disabled(editor == nil)
+            Button("Reset Discovery Tips") { DottieTips.reset() }
+        }
         CommandGroup(after: .toolbar) {
             Button("Zoom In") { send(#selector(CanvasNSView.zoomIn(_:))) }
                 .keyboardShortcut("=")

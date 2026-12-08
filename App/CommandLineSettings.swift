@@ -8,10 +8,10 @@ struct CommandLineSettings: View {
     @State private var message: String?
     @State private var refresh = 0
 
-    private static let linkName = "dottie"
+    static let linkName = "dottie"
 
     /// The tool shipped inside the app, with SwiftPM build fallbacks in Debug builds.
-    private static var binaryURL: URL? {
+    static var binaryURL: URL? {
         let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/dottie-cli")
         #if DEBUG
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -26,19 +26,19 @@ struct CommandLineSettings: View {
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
     }
 
-    private static var candidateDirectories: [URL] {
+    static var candidateDirectories: [URL] {
         [URL(fileURLWithPath: "/usr/local/bin"),
          FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin")]
     }
 
     /// Where a `dottie` link we made (or any `dottie`) currently sits, if anywhere.
-    private static var installedLink: URL? {
+    static var installedLink: URL? {
         candidateDirectories.map { $0.appendingPathComponent(linkName) }
             .first { (try? FileManager.default.destinationOfSymbolicLink(atPath: $0.path)) != nil }
     }
 
     /// The cask links `dottie` itself and removes it on uninstall, so Settings leaves that link alone.
-    private static var homebrewLink: URL? {
+    static var homebrewLink: URL? {
         guard ["/opt/homebrew/Caskroom/dottie", "/usr/local/Caskroom/dottie"].contains(where: { FileManager.default.fileExists(atPath: $0) })
         else { return nil }
         return ["/opt/homebrew/bin/dottie", "/usr/local/bin/dottie"].map { URL(fileURLWithPath: $0) }
@@ -104,27 +104,32 @@ struct CommandLineSettings: View {
         }
     }
 
-    private func install(_ binary: URL?, into dir: URL, admin: Bool) {
-        guard let binary else { return }
+    /// Installs a symlink for `binary` into `dir` and returns a human-readable status message.
+    @MainActor
+    static func installBinary(_ binary: URL?, into dir: URL, admin: Bool) -> String {
+        guard let binary else { return "dottie CLI binary not found." }
         let link = dir.appendingPathComponent(Self.linkName)
         do {
             if (try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) != nil {
                 try FileManager.default.removeItem(at: link)
             } else if FileManager.default.fileExists(atPath: link.path) {
-                message = "\(link.path) exists and is not a link from Dottie. Remove it first."
-                return
+                return "\(link.path) exists and is not a link from Dottie. Remove it first."
             }
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try FileManager.default.createSymbolicLink(at: link, withDestinationURL: binary)
-            message = "Installed \(link.path)." + (admin ? "" : " Make sure ~/.local/bin is on your PATH.")
+            return "Installed \(link.path)." + (admin ? "" : " Make sure ~/.local/bin is on your PATH.")
         } catch {
-            guard admin else { message = error.localizedDescription; return }
+            guard admin else { return error.localizedDescription }
             // /usr/local/bin is often root-owned: retry through the system's admin prompt.
-            let script = "do shell script \"mkdir -p \(shell(dir.path)) && ln -sf \(shell(binary.path)) \(shell(link.path))\" with administrator privileges"
+            let script = "do shell script \"mkdir -p \(shellEscape(dir.path)) && ln -sf \(shellEscape(binary.path)) \(shellEscape(link.path))\" with administrator privileges"
             var err: NSDictionary?
             NSAppleScript(source: script)?.executeAndReturnError(&err)
-            message = err == nil ? "Installed \(link.path)." : "Could not install: \((err?[NSAppleScript.errorMessage] as? String) ?? "cancelled")"
+            return err == nil ? "Installed \(link.path)." : "Could not install: \((err?[NSAppleScript.errorMessage] as? String) ?? "cancelled")"
         }
+    }
+
+    private func install(_ binary: URL?, into dir: URL, admin: Bool) {
+        message = Self.installBinary(binary, into: dir, admin: admin)
         refresh += 1
     }
 
@@ -143,8 +148,10 @@ struct CommandLineSettings: View {
     }
 
     /// Single-quoted for the shell, then escaped for inside an AppleScript string.
-    private func shell(_ s: String) -> String {
+    private static func shellEscape(_ s: String) -> String {
         ("'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'")
             .replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
     }
+
+    private func shell(_ s: String) -> String { Self.shellEscape(s) }
 }

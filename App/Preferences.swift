@@ -22,6 +22,7 @@ enum Pref {
     static let gridStyle = "canvasGridStyle"
     static let paperGrain = "canvasPaperGrain"
     static let showMinimap = "showMinimap"
+    static let hasCompletedOnboarding = "hasCompletedOnboarding"
     /// The script console's text, kept across launches.
     static let scriptSource = "scriptSource"
 
