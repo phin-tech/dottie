@@ -69,6 +69,7 @@ struct DottieCommands: Commands {
     @FocusedValue(\.editor) private var editor
     @AppStorage(Pref.showRulers) private var showRulers = false
     @AppStorage(Pref.showGrid) private var showGrid = true
+    @AppStorage(Pref.showMinimap) private var showMinimap = true
     @AppStorage("onionSkin") private var onionSkin = false
 
     private func send(_ action: Selector) { NSApp.sendAction(action, to: nil, from: nil) }
@@ -114,6 +115,11 @@ struct DottieCommands: Commands {
                 .keyboardShortcut("'")
             Toggle("Show Rulers", isOn: $showRulers)
                 .keyboardShortcut("r", modifiers: [.command, .shift])
+            Toggle("Show Minimap", isOn: $showMinimap)
+                .keyboardShortcut("m", modifiers: [.command, .option])
+            Button("Page Overview") { editor?.openPageOverview() }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .disabled(editor == nil)
             Button("Toggle Library") { editor?.toggleLibrary() }
                 .keyboardShortcut("l", modifiers: [.command, .option])
                 .disabled(editor == nil)

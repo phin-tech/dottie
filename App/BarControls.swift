@@ -1,5 +1,36 @@
 import SwiftUI
 
+/// Subtle 0.96 scale-on-press button style for tactile chrome controls.
+struct TactilePressButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .animation(.spring(duration: 0.16, bounce: 0), value: configuration.isPressed)
+    }
+}
+
+/// Shared frosted-glass surface for floating canvas HUD pills, minimap, and selection actions.
+struct FloatingChromeSurface: ViewModifier {
+    var cornerRadius: CGFloat = 12
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        content
+            .background(.regularMaterial, in: shape)
+            .overlay(
+                shape.strokeBorder(.primary.opacity(0.10), lineWidth: 0.5)
+            )
+            .shadow(color: .black.opacity(0.14), radius: 12, x: 0, y: 4)
+            .shadow(color: .black.opacity(0.06), radius: 2, x: 0, y: 1)
+    }
+}
+
+extension View {
+    func floatingChrome(cornerRadius: CGFloat = 12) -> some View {
+        modifier(FloatingChromeSurface(cornerRadius: cornerRadius))
+    }
+}
+
 /// A borderless button showing an SF Symbol, its help as the tooltip: the small actions in the timeline header,
 /// the page tabs and the inspector's rows. A fixed width keeps the bar still when the symbol changes (play/pause).
 struct IconButton: View {
@@ -19,15 +50,15 @@ struct IconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .frame(minWidth: 20, minHeight: 20)
+                .frame(minWidth: 22, minHeight: 22)
                 .foregroundStyle(isActive ? Color.accentColor : .primary)
                 .background(
-                    RoundedRectangle(cornerRadius: 5)
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(isActive ? Color.accentColor.opacity(0.16) : (isHovered ? Color.primary.opacity(0.08) : .clear))
                 )
-                .contentShape(RoundedRectangle(cornerRadius: 5))
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(TactilePressButtonStyle())
         .onHover { isHovered = $0 }
         .help(help)
     }
@@ -67,6 +98,7 @@ struct DisclosureButton: View {
 /// Freehand/Markup, and any loaded extension tools so scanning is effortless.
 struct ToolBarStrip: View {
     @Binding var selection: Tool
+    @Namespace private var activePill
 
     private var groups: [[Tool]] {
         let builtInGroups: [[Tool]] = [
@@ -90,8 +122,10 @@ struct ToolBarStrip: View {
                 }
                 HStack(spacing: 2) {
                     ForEach(group) { t in
-                        ToolStripButton(tool: t, isSelected: selection == t) {
-                            selection = t
+                        ToolStripButton(tool: t, isSelected: selection == t, activePill: activePill) {
+                            withAnimation(.spring(duration: 0.24, bounce: 0.14)) {
+                                selection = t
+                            }
                         }
                     }
                 }
@@ -100,12 +134,14 @@ struct ToolBarStrip: View {
         .padding(.horizontal, 5)
         .padding(.vertical, 3)
         .background(.quaternary.opacity(0.45), in: Capsule())
+        .animation(.spring(duration: 0.24, bounce: 0.14), value: selection)
     }
 }
 
 private struct ToolStripButton: View {
     var tool: Tool
     var isSelected: Bool
+    var activePill: Namespace.ID
     var action: () -> Void
     @State private var isHovered = false
 
@@ -115,13 +151,20 @@ private struct ToolStripButton: View {
                 .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
                 .frame(width: 26, height: 22)
                 .foregroundStyle(isSelected ? .white : .primary)
-                .background(
-                    Capsule()
-                        .fill(isSelected ? Color.accentColor : (isHovered ? Color.primary.opacity(0.1) : .clear))
-                )
+                .background {
+                    if isSelected {
+                        Capsule()
+                            .fill(Color.accentColor)
+                            .matchedGeometryEffect(id: "activeTool", in: activePill)
+                            .shadow(color: Color.accentColor.opacity(0.28), radius: 3, y: 1)
+                    } else if isHovered {
+                        Capsule()
+                            .fill(Color.primary.opacity(0.09))
+                    }
+                }
                 .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(TactilePressButtonStyle())
         .onHover { isHovered = $0 }
         .accessibilityLabel(tool.label)
         .accessibilityAddTraits(isSelected ? .isSelected : [])

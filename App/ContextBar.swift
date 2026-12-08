@@ -46,9 +46,9 @@ struct ContextBar: View {
             .padding(.vertical, 5)
         }
         // A sideways scroll view has no height of its own; without one the bar collapses to nothing.
-        .frame(height: 34)
+        .frame(height: 36)
         .controlSize(.small)
-        .background(.bar)
+        .background(.regularMaterial)
     }
 
     // MARK: - Multi-selection Align, Distribute & Grouping
@@ -138,8 +138,22 @@ struct ContextBar: View {
                 Button {
                     onOpenPalette()
                 } label: {
-                    Label("Commands", systemImage: "command")
+                    HStack(spacing: 5) {
+                        Text("Commands")
+                            .font(.caption.weight(.medium))
+                        Text("⌘K")
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5))
                 }
+                .buttonStyle(TactilePressButtonStyle())
                 .help("Open Command Palette (⌘K)")
             }
         }

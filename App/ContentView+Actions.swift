@@ -173,7 +173,8 @@ extension ContentView {
             toggleAgentPanel: { toggleAgentDrawer() },
             isDesignMode: canvasMode == .design,
             toggleDesignMode: { setCanvasMode(canvasMode == .design ? .edit : .design) },
-            openCommandPalette: { showCommandPalette.toggle() })
+            openCommandPalette: { showCommandPalette.toggle() },
+            openPageOverview: { withAnimation(.spring(duration: 0.22, bounce: 0.08)) { showPageOverview.toggle() } })
     }
 
     /// An animation edit that can fail or do nothing: beeps instead of committing in either case.

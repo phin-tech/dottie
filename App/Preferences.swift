@@ -19,6 +19,9 @@ enum Pref {
     static let appearance = "appearance"
     static let showRulers = "showRulers"
     static let showGrid = "showGrid"
+    static let gridStyle = "canvasGridStyle"
+    static let paperGrain = "canvasPaperGrain"
+    static let showMinimap = "showMinimap"
     /// The script console's text, kept across launches.
     static let scriptSource = "scriptSource"
 
@@ -35,6 +38,28 @@ enum Pref {
 
     static func decodeStyle(_ json: String) -> Style? {
         try? JSONDecoder().decode(Style.self, from: Data(json.utf8))
+    }
+}
+
+/// Visual pattern for the canvas spatial grid.
+enum CanvasGridStyle: String, CaseIterable, Identifiable {
+    case dots, graph, isometric, blueprint
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .dots: "Dots"
+        case .graph: "Graph"
+        case .isometric: "Iso"
+        case .blueprint: "Draft"
+        }
+    }
+    var next: CanvasGridStyle {
+        let all = Self.allCases
+        let i = all.firstIndex(of: self) ?? 0
+        return all[(i + 1) % all.count]
+    }
+    static var stored: CanvasGridStyle {
+        CanvasGridStyle(rawValue: UserDefaults.standard.string(forKey: Pref.gridStyle) ?? "") ?? .dots
     }
 }
 

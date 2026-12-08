@@ -150,6 +150,7 @@ struct EditorActions {
     var isDesignMode: Bool = false
     var toggleDesignMode: () -> Void = {}
     var openCommandPalette: () -> Void = {}
+    var openPageOverview: () -> Void = {}
 }
 
 /// The ways Animate ▸ Build Diagram reveals a page.

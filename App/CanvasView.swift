@@ -40,7 +40,7 @@ struct JumpRequest: Equatable {
 /// Asks the canvas to change its zoom level from SwiftUI controls (such as the bottom status bar).
 struct ZoomRequest: Equatable {
     enum Action: Equatable {
-        case zoomIn, zoomOut, actualSize, zoomToFit, set(CGFloat)
+        case zoomIn, zoomOut, actualSize, zoomToFit, set(CGFloat), centerOn(CGPoint)
     }
     var id = UUID()
     var action: Action
@@ -125,6 +125,8 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
     }
     var showRulers = false { didSet { needsDisplay = true; placeRulerMarks() } }
     var showGrid = true { didSet { if showGrid != oldValue { needsDisplay = true } } }
+    var gridStyle: CanvasGridStyle = .dots { didSet { if gridStyle != oldValue { needsDisplay = true } } }
+    var paperGrain = false { didSet { if paperGrain != oldValue { needsDisplay = true } } }
     var onZoomChange: ((CGFloat) -> Void)?
     var handledZoom: UUID?
     /// Seconds into the page's animation while previewing it; nil while editing. A preview draws that frame and
@@ -211,7 +213,7 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
     private let zoomRange: ClosedRange<CGFloat> = 0.1...8
     private var spaceDown = false { didSet { window?.invalidateCursorRects(for: self) } }
     private var panAnchor: (raw: CGPoint, pan: CGPoint) = (.zero, .zero)
-    var gesture: CanvasGesture?
+    var gesture: CanvasGesture? { didSet { notifyInteraction() } }
     /// Where the press began, in view points, and whether it has since moved far enough to be a drag: a click
     /// whose finger slides a little moves nothing and draws no marquee.
     private var pressPoint: CGPoint = .zero
@@ -227,9 +229,12 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
     private var lastPasteChangeCount = -1
     static let pasteboardType = NSPasteboard.PasteboardType("tech.phin.dottie.elements")
     var hoverShapeID: UUID? { didSet { if oldValue != hoverShapeID { needsDisplay = true } } }
+    /// Subtle hover outline for the shape under the cursor in Edit mode with the Select tool.
+    private var selectHoverID: UUID? { didSet { if oldValue != selectHoverID { needsDisplay = true } } }
     /// A problem from an adjustment drag, reported to the console when the drag ends.
     private var adjustError: String?
-    private var editor: NSTextField?
+    private var editor: NSTextField? { didSet { notifyInteraction() } }
+    private var isInteracting = false
     private var editingID: UUID?
     private var editBase: DottieDocument? // set for new text so undo removes the box entirely
 
@@ -237,8 +242,10 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
     private var backStack: [Viewport] = []
     private var forwardStack: [Viewport] = []
     private var jumpTimer: Timer?
-    /// The elements a jump just landed on, outlined briefly so the eye finds them.
+    /// The elements a jump or live agent edit just landed on, pulsed with an expanding aura so the eye finds them.
     private var flashIDs: Set<UUID> = [] { didSet { needsDisplay = true } }
+    private var flashProgress: CGFloat = 0
+    private var flashTimer: Timer?
     private var flashToken = 0
     private var badgeCache: [LinkBadge]?
     /// The link of the shape under a ⌘-press, followed on release if the press did not turn into a drag.
@@ -286,6 +293,7 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
     var designThreads: [DesignThread] = [] { didSet { if oldValue != designThreads { needsDisplay = true } } }
     var activeDesignThreadID: UUID? { didSet { if oldValue != activeDesignThreadID { needsDisplay = true } } }
     var onViewportChange: ((CGPoint, CGFloat) -> Void)?
+    var onInteractionChange: ((Bool) -> Void)?
     var onOpenDesignThread: ((UUID) -> Void)?
     var onStartDesignComment: ((DesignThread.Anchor, CGPoint) -> Void)?
     var onDismissDesignThread: (() -> Void)?
@@ -662,6 +670,9 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         canvasBackground.setFill(); dirtyRect.fill()
+        if paperGrain {
+            drawPaperGrain(ctx, in: dirtyRect)
+        }
         ctx.saveGState()
         ctx.translateBy(x: pan.x, y: pan.y)
         ctx.scaleBy(x: zoom, y: zoom)
@@ -675,7 +686,7 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
             return
         }
         if showGrid {
-            drawDotGrid(ctx, in: visible)
+            drawCanvasGrid(ctx, in: visible)
         }
         // The label being edited is drawn by the editor instead, so the old text does not show through.
         var drawn = model
@@ -731,6 +742,20 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
                 ctx.stroke(e.frame.insetBy(dx: -4, dy: -4))
                 ctx.restoreGState()
             }
+        }
+        if let id = selectHoverID, canvasMode == .edit, tool == .select, gesture == nil, editor == nil,
+           !selection.contains(id), let e = model.elements.first(where: { $0.id == id && $0.kind != .connector }) {
+            ctx.saveGState()
+            ctx.translateBy(x: e.frame.midX, y: e.frame.midY); ctx.rotate(by: e.angle)
+            ctx.translateBy(x: -e.frame.midX, y: -e.frame.midY)
+            let r = e.frame.insetBy(dx: -3 / zoom, dy: -3 / zoom)
+            let radius = min(6 / zoom, min(r.width, r.height) * 0.2)
+            let path = CGPath(roundedRect: r, cornerWidth: radius, cornerHeight: radius, transform: nil)
+            ctx.setStrokeColor(accent.withAlphaComponent(0.38).cgColor)
+            ctx.setLineWidth(1.5 / zoom)
+            ctx.addPath(path)
+            ctx.strokePath()
+            ctx.restoreGState()
         }
         if let id = hoverShapeID, let e = model.elements.first(where: { $0.id == id }) {
             ctx.setLineWidth(2.5 / zoom)
@@ -843,15 +868,41 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
             ctx.setStrokeColor(accent.cgColor)
         }
         if !flashIDs.isEmpty {
-            ctx.setFillColor(accent.withAlphaComponent(0.12).cgColor)
-            ctx.setLineWidth(3 / zoom)
-            for e in model.elements where flashIDs.contains(e.id) && e.kind != .connector {
-                ctx.saveGState()
-                ctx.translateBy(x: e.frame.midX, y: e.frame.midY); ctx.rotate(by: e.angle)
-                ctx.translateBy(x: -e.frame.midX, y: -e.frame.midY)
-                let r = e.frame.insetBy(dx: -6, dy: -6)
-                ctx.fill(r); ctx.stroke(r)
-                ctx.restoreGState()
+            let t = min(max(flashProgress, 0), 1)
+            let easeOut = 1 - pow(1 - t, 3)
+            let fade = pow(1 - t, 1.8)
+            let expand = (4 + 8 * easeOut) / zoom
+            let index = Dictionary(uniqueKeysWithValues: model.elements.map { ($0.id, $0) })
+
+            for e in model.elements where flashIDs.contains(e.id) {
+                if e.kind == .connector {
+                    let pts = Connector.route(of: e, in: model, index: index).points
+                    guard pts.count >= 2 else { continue }
+                    ctx.saveGState()
+                    ctx.setStrokeColor(accent.withAlphaComponent(0.32 * fade).cgColor)
+                    ctx.setLineWidth((e.style.strokeWidth + 8) / zoom)
+                    ctx.setLineCap(.round)
+                    ctx.setLineJoin(.round)
+                    ctx.move(to: pts[0])
+                    for p in pts.dropFirst() { ctx.addLine(to: p) }
+                    ctx.strokePath()
+                    ctx.restoreGState()
+                } else {
+                    ctx.saveGState()
+                    ctx.translateBy(x: e.frame.midX, y: e.frame.midY); ctx.rotate(by: e.angle)
+                    ctx.translateBy(x: -e.frame.midX, y: -e.frame.midY)
+                    let r = e.frame.insetBy(dx: -expand, dy: -expand)
+                    let radius = min(10 / zoom, min(r.width, r.height) * 0.25)
+                    let halo = CGPath(roundedRect: r, cornerWidth: radius, cornerHeight: radius, transform: nil)
+                    ctx.setFillColor(accent.withAlphaComponent(0.16 * fade).cgColor)
+                    ctx.addPath(halo)
+                    ctx.fillPath()
+                    ctx.setStrokeColor(accent.withAlphaComponent(0.75 * fade).cgColor)
+                    ctx.setLineWidth((2.5 / zoom))
+                    ctx.addPath(halo)
+                    ctx.strokePath()
+                    ctx.restoreGState()
+                }
             }
         }
         drawLinkBadges(ctx, accent: accent)
@@ -889,34 +940,238 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
         else if let t = poseTime {
             drawHint("Posing at \(t.formatted(.number.precision(.fractionLength(1))))s   ·   changes become keyframes")
         }
-
-        if model.elements.isEmpty && playhead == nil && editingID == nil && !showsSymbol {
-            drawEmptyCanvasHint()
-        }
+        drawCanvasReadouts()
     }
 
-    /// Subtle spatial dot grid in model coordinates; automatically doubles spacing when zoomed out.
-    private func drawDotGrid(_ ctx: CGContext, in visible: CGRect) {
+    /// Tileable monochrome noise texture for optional subtle paper grain atmosphere.
+    private static let paperGrainTile: CGImage? = {
+        let size = 128
+        var pixels = [UInt8](repeating: 0, count: size * size)
+        var state: UInt64 = 0x9E37_79B9_7F4A_7C15
+        for i in pixels.indices {
+            state ^= state >> 12
+            state ^= state << 25
+            state ^= state >> 27
+            let v = (state &* 2685821657736338717) >> 56
+            pixels[i] = UInt8(v)
+        }
+        let colorSpace = CGColorSpaceCreateDeviceGray()
+        guard let provider = CGDataProvider(data: Data(pixels) as CFData) else { return nil }
+        return CGImage(
+            width: size, height: size,
+            bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: size,
+            space: colorSpace, bitmapInfo: CGBitmapInfo(rawValue: 0),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+        )
+    }()
+
+    private func drawPaperGrain(_ ctx: CGContext, in dirtyRect: NSRect) {
+        guard let tile = Self.paperGrainTile else { return }
+        ctx.saveGState()
+        ctx.clip(to: dirtyRect)
+        ctx.setAlpha(isDark ? 0.026 : 0.036)
+        ctx.setBlendMode(isDark ? .screen : .multiply)
+        ctx.draw(tile, in: CGRect(x: 0, y: 0, width: 128, height: 128), byTiling: true)
+        ctx.restoreGState()
+    }
+
+    /// Subtle spatial grid in model coordinates (`dots`, `graph`, `isometric`, or `blueprint`);
+    /// automatically doubles spacing when zoomed out.
+    private func drawCanvasGrid(_ ctx: CGContext, in visible: CGRect) {
         let baseStep = max(4.0, UserDefaults.standard.object(forKey: Pref.gridSize) as? Double ?? Pref.gridSizeDefault)
         var step = CGFloat(baseStep)
         while step * zoom < 14 { step *= 2 }
-        let startX = floor(visible.minX / step) * step
-        let startY = floor(visible.minY / step) * step
-        let endX = visible.maxX
-        let endY = visible.maxY
-        let dotRadius = 0.85 / zoom
-        let dotDiameter = dotRadius * 2
-        let alpha: CGFloat = isDark ? 0.12 : 0.16
-        ctx.setFillColor(nsColor(canvasInk).withAlphaComponent(alpha).cgColor)
-        var y = startY
-        while y <= endY {
+        let ink = nsColor(canvasInk)
+
+        switch gridStyle {
+        case .dots:
+            let startX = floor(visible.minX / step) * step
+            let startY = floor(visible.minY / step) * step
+            let dotRadius = 0.85 / zoom
+            let dotDiameter = dotRadius * 2
+            ctx.setFillColor(ink.withAlphaComponent(isDark ? 0.12 : 0.16).cgColor)
+            var y = startY
+            while y <= visible.maxY {
+                var x = startX
+                while x <= visible.maxX {
+                    ctx.fillEllipse(in: CGRect(x: x - dotRadius, y: y - dotRadius, width: dotDiameter, height: dotDiameter))
+                    x += step
+                }
+                y += step
+            }
+
+        case .graph:
+            let startX = floor(visible.minX / step) * step
+            let startY = floor(visible.minY / step) * step
+            let majorStep = step * 5
+            ctx.setLineWidth(0.75 / zoom)
+
+            // Minor lines
+            ctx.setStrokeColor(ink.withAlphaComponent(isDark ? 0.055 : 0.075).cgColor)
             var x = startX
-            while x <= endX {
-                ctx.fillEllipse(in: CGRect(x: x - dotRadius, y: y - dotRadius, width: dotDiameter, height: dotDiameter))
+            while x <= visible.maxX {
+                if abs(x.truncatingRemainder(dividingBy: majorStep)) > 0.5 {
+                    ctx.move(to: CGPoint(x: x, y: visible.minY))
+                    ctx.addLine(to: CGPoint(x: x, y: visible.maxY))
+                }
                 x += step
             }
-            y += step
+            var y = startY
+            while y <= visible.maxY {
+                if abs(y.truncatingRemainder(dividingBy: majorStep)) > 0.5 {
+                    ctx.move(to: CGPoint(x: visible.minX, y: y))
+                    ctx.addLine(to: CGPoint(x: visible.maxX, y: y))
+                }
+                y += step
+            }
+            ctx.strokePath()
+
+            // Major lines every 5 cells
+            ctx.setStrokeColor(ink.withAlphaComponent(isDark ? 0.12 : 0.15).cgColor)
+            var mx = floor(visible.minX / majorStep) * majorStep
+            while mx <= visible.maxX {
+                ctx.move(to: CGPoint(x: mx, y: visible.minY))
+                ctx.addLine(to: CGPoint(x: mx, y: visible.maxY))
+                mx += majorStep
+            }
+            var my = floor(visible.minY / majorStep) * majorStep
+            while my <= visible.maxY {
+                ctx.move(to: CGPoint(x: visible.minX, y: my))
+                ctx.addLine(to: CGPoint(x: visible.maxX, y: my))
+                my += majorStep
+            }
+            ctx.strokePath()
+
+        case .isometric:
+            let isoStep = max(step, 20)
+            let dx = isoStep * cos(.pi / 6)   // cos(30°)
+            let slope: CGFloat = tan(.pi / 6) // tan(30°) ≈ 0.57735
+            ctx.setLineWidth(0.75 / zoom)
+            ctx.setStrokeColor(ink.withAlphaComponent(isDark ? 0.08 : 0.11).cgColor)
+
+            // Vertical lines
+            var vx = floor(visible.minX / dx) * dx
+            while vx <= visible.maxX {
+                ctx.move(to: CGPoint(x: vx, y: visible.minY))
+                ctx.addLine(to: CGPoint(x: vx, y: visible.maxY))
+                vx += dx
+            }
+            // +30° diagonals: y = slope * x + c
+            let minC1 = visible.minY - slope * visible.maxX
+            let maxC1 = visible.maxY - slope * visible.minX
+            var c1 = floor(minC1 / isoStep) * isoStep
+            while c1 <= maxC1 {
+                ctx.move(to: CGPoint(x: visible.minX, y: slope * visible.minX + c1))
+                ctx.addLine(to: CGPoint(x: visible.maxX, y: slope * visible.maxX + c1))
+                c1 += isoStep
+            }
+            // -30° diagonals: y = -slope * x + c
+            let minC2 = visible.minY + slope * visible.minX
+            let maxC2 = visible.maxY + slope * visible.maxX
+            var c2 = floor(minC2 / isoStep) * isoStep
+            while c2 <= maxC2 {
+                ctx.move(to: CGPoint(x: visible.minX, y: -slope * visible.minX + c2))
+                ctx.addLine(to: CGPoint(x: visible.maxX, y: -slope * visible.maxX + c2))
+                c2 += isoStep
+            }
+            ctx.strokePath()
+
+        case .blueprint:
+            let majorStep = step * 4
+            let arm = 3.5 / zoom
+            ctx.setLineWidth(0.85 / zoom)
+            // Faint major grid
+            ctx.setStrokeColor(ink.withAlphaComponent(isDark ? 0.06 : 0.08).cgColor)
+            var mx = floor(visible.minX / majorStep) * majorStep
+            while mx <= visible.maxX {
+                ctx.move(to: CGPoint(x: mx, y: visible.minY))
+                ctx.addLine(to: CGPoint(x: mx, y: visible.maxY))
+                mx += majorStep
+            }
+            var my = floor(visible.minY / majorStep) * majorStep
+            while my <= visible.maxY {
+                ctx.move(to: CGPoint(x: visible.minX, y: my))
+                ctx.addLine(to: CGPoint(x: visible.maxX, y: my))
+                my += majorStep
+            }
+            ctx.strokePath()
+
+            // Crisp drafting crosshairs at intersections
+            ctx.setStrokeColor(ink.withAlphaComponent(isDark ? 0.22 : 0.26).cgColor)
+            var cy = floor(visible.minY / majorStep) * majorStep
+            while cy <= visible.maxY {
+                var cx = floor(visible.minX / majorStep) * majorStep
+                while cx <= visible.maxX {
+                    ctx.move(to: CGPoint(x: cx - arm, y: cy))
+                    ctx.addLine(to: CGPoint(x: cx + arm, y: cy))
+                    ctx.move(to: CGPoint(x: cx, y: cy - arm))
+                    ctx.addLine(to: CGPoint(x: cx, y: cy + arm))
+                    cx += majorStep
+                }
+                cy += majorStep
+            }
+            ctx.strokePath()
         }
+    }
+
+    /// Crisp view-space measurement pills: equal-gap spacing readouts while moving, W×H while resizing,
+    /// and angle while rotating.
+    private func drawCanvasReadouts() {
+        // 1. Equal-spacing distance badges (matches systemPink spacing guides)
+        if !spacingGuides.isEmpty {
+            for g in spacingGuides {
+                for span in g.spans {
+                    let gap = Int(round(span.upperBound - span.lowerBound))
+                    guard gap > 0 else { continue }
+                    let mid = (span.lowerBound + span.upperBound) / 2
+                    let viewPt: CGPoint = switch g.axis {
+                    case .horizontal: CGPoint(x: mid * zoom + pan.x, y: g.cross * zoom + pan.y - 14)
+                    case .vertical:   CGPoint(x: g.cross * zoom + pan.x + 18, y: mid * zoom + pan.y)
+                    }
+                    drawReadoutPill("\(gap)", centeredAt: viewPt, fill: .systemPink)
+                }
+            }
+        }
+
+        // 2. Live resize dimensions or rotation angle
+        guard let gesture else { return }
+        switch gesture {
+        case .resizing(let id, _, _):
+            if let e = model.elements.first(where: { $0.id == id }) {
+                let w = Int(round(e.frame.width))
+                let h = Int(round(e.frame.height))
+                let pt = CGPoint(x: e.frame.maxX * zoom + pan.x + 8, y: e.frame.maxY * zoom + pan.y + 18)
+                drawReadoutPill("\(w) × \(h)", centeredAt: pt, fill: NSColor.controlAccentColor)
+            }
+        case .rotating(let id):
+            if let e = model.elements.first(where: { $0.id == id }) {
+                let deg = Int(round(e.angle * 180 / .pi))
+                let pt = CGPoint(x: e.frame.midX * zoom + pan.x, y: e.frame.minY * zoom + pan.y - 26)
+                drawReadoutPill("\(deg)°", centeredAt: pt, fill: NSColor.controlAccentColor)
+            }
+        default:
+            break
+        }
+    }
+
+    private func drawReadoutPill(_ text: String, centeredAt pt: CGPoint, fill: NSColor) {
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold),
+            .foregroundColor: NSColor.white,
+        ]
+        let label = text as NSString
+        let size = label.size(withAttributes: attrs)
+        let padX: CGFloat = 6
+        let padY: CGFloat = 2.5
+        let rect = CGRect(
+            x: round(pt.x - size.width / 2 - padX),
+            y: round(pt.y - size.height / 2 - padY),
+            width: ceil(size.width + padX * 2),
+            height: ceil(size.height + padY * 2)
+        )
+        fill.withAlphaComponent(0.92).setFill()
+        NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5).fill()
+        label.draw(at: CGPoint(x: rect.minX + padX, y: rect.minY + padY), withAttributes: attrs)
     }
 
     /// Quiet, non-blocking orientation cue on a brand-new empty canvas.
@@ -1044,6 +1299,7 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
     override func mouseMoved(with event: NSEvent) {
         rulerCursor = convert(event.locationInWindow, from: nil)
         if canvasMode == .design {
+            selectHoverID = nil
             let p = point(event)
             designHoverPinID = designPinHit(p)
             let hitEl = spatial.element(at: p, in: model, skipping: hiddenInEditor, tolerance: 8 / zoom)
@@ -1054,10 +1310,17 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
             } else {
                 designHoverBadge = false
             }
+        } else if tool == .select && gesture == nil && editor == nil {
+            let p = point(event)
+            let hitEl = spatial.element(at: p, in: model, skipping: hiddenInEditor, tolerance: 6 / zoom)
+            selectHoverID = (hitEl?.kind != .connector) ? hitEl?.id : nil
+        } else {
+            selectHoverID = nil
         }
     }
     override func mouseExited(with event: NSEvent) {
         rulerCursor = nil
+        selectHoverID = nil
         if canvasMode == .design {
             designHoverID = nil
             designHoverPinID = nil
@@ -1112,7 +1375,7 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
 
     /// Called once `model` holds the new page.
     private func enterPage() {
-        gesture = nil; baseline = nil; marqueeRect = nil; hoverShapeID = nil; pressedLink = nil
+        gesture = nil; baseline = nil; marqueeRect = nil; hoverShapeID = nil; selectHoverID = nil; pressedLink = nil
         guides = []; spacingGuides = []; strokePoints = []; flashIDs = []
         if !selection.isEmpty { selection = [] }
         let v = pageViewports[model.id] ?? Viewport(pan: .zero, zoom: 1)
@@ -1257,14 +1520,30 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
         return true
     }
 
-    /// Briefly highlights `ids` on the canvas (used on link jumps and live agent edits).
+    /// Pulses `ids` on the canvas with an expanding ease-out aura (used on link jumps and live agent edits).
     func flash(_ ids: Set<UUID>, duration: TimeInterval = 1.1) {
         guard !ids.isEmpty else { return }
+        flashTimer?.invalidate()
         flashIDs = ids
+        flashProgress = 0
         flashToken += 1
         let token = flashToken
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
-            if self?.flashToken == token { self?.flashIDs = [] }
+        let start = CACurrentMediaTime()
+        let dur = max(duration, 0.2)
+        flashTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.flashToken == token else { return }
+                let elapsed = CACurrentMediaTime() - start
+                if elapsed >= dur {
+                    self.flashTimer?.invalidate()
+                    self.flashTimer = nil
+                    self.flashIDs = []
+                    self.flashProgress = 0
+                } else {
+                    self.flashProgress = CGFloat(elapsed / dur)
+                    self.needsDisplay = true
+                }
+            }
         }
     }
 
@@ -1433,6 +1712,13 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
         return CGPoint(x: (raw.x - pan.x) / zoom, y: (raw.y - pan.y) / zoom)
     }
 
+    private func notifyInteraction() {
+        let now = gesture != nil || editor != nil
+        guard now != isInteracting else { return }
+        isInteracting = now
+        onInteractionChange?(now)
+    }
+
     private func viewportChanged() {
         needsDisplay = true
         layoutEditor()
@@ -1506,13 +1792,30 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
 
     // Menu commands (View ▸ Zoom, Edit ▸ Delete) arrive through the responder chain.
 
-    @objc func zoomIn(_ sender: Any?) { zoom(by: 1.25, at: CGPoint(x: bounds.midX, y: bounds.midY)) }
-    @objc func zoomOut(_ sender: Any?) { zoom(by: 0.8, at: CGPoint(x: bounds.midX, y: bounds.midY)) }
-    @objc func zoomActualSize(_ sender: Any?) { stopJumpAnimation(); zoom = 1; pan = .zero }
+    @objc func zoomIn(_ sender: Any?) { animatedZoom(by: 1.25) }
+    @objc func zoomOut(_ sender: Any?) { animatedZoom(by: 0.8) }
+    @objc func zoomActualSize(_ sender: Any?) {
+        let anchor = CGPoint(x: bounds.midX, y: bounds.midY)
+        let m = CGPoint(x: (anchor.x - pan.x) / zoom, y: (anchor.y - pan.y) / zoom)
+        show(Viewport(pan: CGPoint(x: anchor.x - m.x, y: anchor.y - m.y), zoom: 1), animated: true)
+    }
     func setZoom(_ target: CGFloat) {
         let clamped = min(max(target, zoomRange.lowerBound), zoomRange.upperBound)
-        guard clamped != zoom else { return }
-        zoom(by: clamped / zoom, at: CGPoint(x: bounds.midX, y: bounds.midY))
+        guard abs(clamped - zoom) > 1e-4 else { return }
+        animatedZoom(by: clamped / zoom)
+    }
+
+    private func animatedZoom(by factor: CGFloat) {
+        let anchor = CGPoint(x: bounds.midX, y: bounds.midY)
+        let new = min(max(zoom * factor, zoomRange.lowerBound), zoomRange.upperBound)
+        let m = CGPoint(x: (anchor.x - pan.x) / zoom, y: (anchor.y - pan.y) / zoom)
+        let nextPan = CGPoint(x: anchor.x - m.x * new, y: anchor.y - m.y * new)
+        show(Viewport(pan: nextPan, zoom: new), animated: true)
+    }
+
+    func centerOn(_ modelPoint: CGPoint) {
+        stopJumpAnimation()
+        pan = CGPoint(x: bounds.midX - modelPoint.x * zoom, y: bounds.midY - modelPoint.y * zoom)
     }
 
     /// Style copied by Copy Style (⌥⌘C), shared across pages and windows.
@@ -2846,7 +3149,7 @@ final class CanvasNSView: NSView, NSTextFieldDelegate, NSMenuItemValidation {
             return
         }
         defer {
-            gesture = nil; baseline = nil; marqueeRect = nil; hoverShapeID = nil; pressedLink = nil; guides = []; spacingGuides = []; strokePoints = []; needsDisplay = true
+            gesture = nil; baseline = nil; marqueeRect = nil; hoverShapeID = nil; selectHoverID = nil; pressedLink = nil; guides = []; spacingGuides = []; strokePoints = []; needsDisplay = true
             if spaceDown { window?.invalidateCursorRects(for: self) }
         }
         guard let base = baseline, let g = gesture else { return }
@@ -3328,11 +3631,14 @@ struct CanvasView: NSViewRepresentable {
     @Binding var placeRequest: PlaceRequest?
     var showRulers = false
     var showGrid = true
+    var gridStyle: CanvasGridStyle = .dots
+    var paperGrain = false
     @Binding var jumpRequest: JumpRequest?
     @Binding var zoomRequest: ZoomRequest?
     var flashRequest: FlashRequest? = nil
     var onZoomChange: (CGFloat) -> Void = { _ in }
     var onViewportChange: (CGPoint, CGFloat) -> Void = { _, _ in }
+    var onInteractionChange: (Bool) -> Void = { _ in }
     var canvasMode: CanvasMode = .edit
     var designCommentArmed: Bool = false
     var designLassoArmed: Bool = false
@@ -3365,6 +3671,7 @@ struct CanvasView: NSViewRepresentable {
         v.onSelectionChange = { sel in DispatchQueue.main.async { selection = sel } }
         v.onZoomChange = { z in DispatchQueue.main.async { onZoomChange(z) } }
         v.onViewportChange = { p, z in DispatchQueue.main.async { onViewportChange(p, z) } }
+        v.onInteractionChange = { active in DispatchQueue.main.async { onInteractionChange(active) } }
         v.onShowPage = { [document, weak v] page in
             guard document.file.index(of: page) != nil else { return }
             document.currentPageID = page
@@ -3435,6 +3742,8 @@ struct CanvasView: NSViewRepresentable {
         v.activeLayerID = activeLayerID
         v.showRulers = showRulers
         v.showGrid = showGrid
+        v.gridStyle = gridStyle
+        v.paperGrain = paperGrain
         v.onExitPreview = onExitPreview
         v.editorActions = editorActions
         v.onCameraEdit = pose.map { t in
@@ -3475,6 +3784,7 @@ struct CanvasView: NSViewRepresentable {
                 case .actualSize: v.zoomActualSize(nil)
                 case .zoomToFit: v.zoomToFit(nil)
                 case .set(let level): v.setZoom(level)
+                case .centerOn(let pt): v.centerOn(pt)
                 }
                 if zoomRequest == req { zoomRequest = nil }
             }

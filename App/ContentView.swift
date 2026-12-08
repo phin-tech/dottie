@@ -24,11 +24,16 @@ struct ContentView: View {
     @StateObject private var agentHost = AgentHost.dottie()
     @State private var viewportPan: CGPoint = .zero
     @State private var viewportZoom: CGFloat = 1
+    @State private var canvasInteracting = false
     @State private var designPopoverSize: CGSize = DesignThreadPopover.compactSize
     @State private var designPopoverOffset: CGSize = .zero
     @State var showCommandPalette = false
+    @State var showPageOverview = false
     @AppStorage(Pref.showRulers) private var showRulers = false
     @AppStorage(Pref.showGrid) private var showGrid = true
+    @AppStorage(Pref.gridStyle) private var gridStyleRaw = CanvasGridStyle.dots.rawValue
+    @AppStorage(Pref.paperGrain) private var paperGrain = false
+    @AppStorage(Pref.showMinimap) private var showMinimap = true
     @State private var activeLayer: UUID?
     @State private var placeRequest: PlaceRequest?
     @State private var jumpRequest: JumpRequest?
@@ -119,12 +124,18 @@ struct ContentView: View {
                     ZStack(alignment: .topLeading) {
                         CanvasView(document: document, tool: $tool, selection: $selection, style: newStyle, routing: newRouting,
                                    activeLayerID: activeLayer, placeRequest: $placeRequest, showRulers: showRulers,
-                                   showGrid: showGrid, jumpRequest: $jumpRequest, zoomRequest: $zoomRequest,
+                                   showGrid: showGrid,
+                                   gridStyle: CanvasGridStyle(rawValue: gridStyleRaw) ?? .dots,
+                                   paperGrain: paperGrain,
+                                   jumpRequest: $jumpRequest, zoomRequest: $zoomRequest,
                                    flashRequest: flashRequest,
                                    onZoomChange: { canvasZoom = $0 },
                                    onViewportChange: { pan, zoom in
                                        viewportPan = pan
                                        viewportZoom = zoom
+                                   },
+                                   onInteractionChange: { active in
+                                       canvasInteracting = active
                                    },
                                    canvasMode: canvasMode,
                                    designCommentArmed: designState.commentArmed,
@@ -148,6 +159,57 @@ struct ContentView: View {
                                    pose: poseTime,
                                    onExitPreview: { playing = false; playhead = nil },
                                    editorActions: { editorActions(for: $0) })
+
+                        if document.model.elements.isEmpty, playhead == nil, !canvasInteracting, document.editingSymbol == nil {
+                            EmptyCanvasOverlay(
+                                onInsertStarter: { starter in
+                                    insertStarterDiagram(starter)
+                                },
+                                onAskAgent: {
+                                    if canvasMode == .design {
+                                        withAnimation(.snappy(duration: 0.18)) { designState.showThreadsDrawer = true }
+                                    } else {
+                                        withAnimation(.snappy(duration: 0.18)) { showAgentPanel = true }
+                                    }
+                                    agentHost.ensureReady()
+                                }
+                            )
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                            .transition(.opacity.combined(with: .scale(scale: 0.97)))
+                        }
+
+                        if agentHost.isAnswering {
+                            AgentPresencePill(agentName: agentHost.selectedHarness?.label ?? "Agent") {
+                                if canvasMode == .design {
+                                    withAnimation(.snappy(duration: 0.18)) { designState.showThreadsDrawer = true }
+                                } else {
+                                    withAnimation(.snappy(duration: 0.18)) { showAgentPanel = true }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                            .padding(.top, 12)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                        }
+
+                        if canvasMode == .edit, !selection.isEmpty, !canvasInteracting, !playing,
+                           let viewRect = selectionViewRect(in: geo.size) {
+                            let pillX = min(max(viewRect.midX, 148), max(148, geo.size.width - 148))
+                            let aboveY = viewRect.minY - 32
+                            let belowY = viewRect.maxY + 34
+                            let rawY = aboveY >= 28 ? aboveY : belowY
+                            let pillY = min(max(rawY, 28), max(28, geo.size.height - 68))
+                            SelectionPill(
+                                document: document,
+                                style: selectionStyle,
+                                actions: editorActions,
+                                onAskAgent: {
+                                    withAnimation(.snappy(duration: 0.18)) { showAgentPanel = true }
+                                    agentHost.ensureReady()
+                                }
+                            )
+                            .position(x: pillX, y: pillY)
+                            .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                        }
 
                         if canvasMode == .design, let anchorPt = designPopoverAnchorPoint {
                             let viewPt = CGPoint(x: anchorPt.x * viewportZoom + viewportPan.x,
@@ -229,8 +291,52 @@ struct ContentView: View {
                             .padding(.trailing, 14)
                             .transition(.move(edge: .top).combined(with: .opacity))
                         }
+
+                        VStack(alignment: .trailing, spacing: 8) {
+                            if showMinimap && !document.model.elements.isEmpty {
+                                CanvasMinimap(
+                                    model: selectionStyle.shown,
+                                    selection: selection,
+                                    viewportPan: viewportPan,
+                                    viewportZoom: viewportZoom,
+                                    viewportSize: geo.size,
+                                    canvasMode: canvasMode,
+                                    designThreads: designState.visibleThreads(on: document.currentPageID),
+                                    activeDesignThreadID: designState.activeThreadID,
+                                    onPanTo: { pt in
+                                        zoomRequest = ZoomRequest(action: .centerOn(pt))
+                                    }
+                                )
+                                .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .bottomTrailing)))
+                            }
+                            HStack(alignment: .bottom, spacing: 8) {
+                                FloatingPageDock(document: document, undoManager: undoManager) {
+                                    withAnimation(.spring(duration: 0.22, bounce: 0.08)) { showPageOverview.toggle() }
+                                }
+                                Spacer(minLength: 8)
+                                FloatingViewportControls(
+                                    selectionSummary: selectionSummary,
+                                    zoom: canvasZoom,
+                                    showMinimap: $showMinimap,
+                                    onZoomIn: { zoomRequest = ZoomRequest(action: .zoomIn) },
+                                    onZoomOut: { zoomRequest = ZoomRequest(action: .zoomOut) },
+                                    onZoomActual: { zoomRequest = ZoomRequest(action: .actualSize) },
+                                    onZoomToFit: { zoomRequest = ZoomRequest(action: .zoomToFit) },
+                                    onSetZoom: { zoomRequest = ZoomRequest(action: .set($0)) }
+                                )
+                                .fixedSize()
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 12)
                     }
                     .animation(.snappy(duration: 0.22), value: designState.activeNotification?.id)
+                    .animation(.spring(duration: 0.22, bounce: 0.10), value: showMinimap)
+                    .animation(.spring(duration: 0.18, bounce: 0.08), value: canvasInteracting)
+                    .animation(.spring(duration: 0.20, bounce: 0.08), value: selection)
+                    .animation(.spring(duration: 0.24, bounce: 0.08), value: document.model.elements.isEmpty)
+                    .animation(.spring(duration: 0.22, bounce: 0.08), value: agentHost.isAnswering)
                 }
                 if document.model.timeline != nil {
                     Divider()
@@ -248,15 +354,6 @@ struct ContentView: View {
                                       document.commit(next, actionName: "Rename Scene", undoManager: undoManager)
                                   })
                 }
-                Divider()
-                PageBar(document: document, undoManager: undoManager,
-                        selectionSummary: selectionSummary,
-                        zoom: canvasZoom,
-                        onZoomIn: { zoomRequest = ZoomRequest(action: .zoomIn) },
-                        onZoomOut: { zoomRequest = ZoomRequest(action: .zoomOut) },
-                        onZoomActual: { zoomRequest = ZoomRequest(action: .actualSize) },
-                        onZoomToFit: { zoomRequest = ZoomRequest(action: .zoomToFit) },
-                        onSetZoom: { zoomRequest = ZoomRequest(action: .set($0)) })
             }
             if canvasMode == .design && designState.showThreadsDrawer {
                 Divider()
@@ -318,8 +415,32 @@ struct ContentView: View {
                     }
                     .transition(.opacity)
                 }
+                if showPageOverview {
+                    ZStack {
+                        Color.black.opacity(0.28)
+                            .ignoresSafeArea()
+                            .onTapGesture {
+                                withAnimation(.spring(duration: 0.20, bounce: 0.06)) { showPageOverview = false }
+                            }
+                        PageOverviewGrid(
+                            document: document,
+                            undoManager: undoManager,
+                            onSelectPage: { pid in
+                                document.currentPageID = pid
+                                designState.syncBreadcrumb(for: pid, in: document.file)
+                            },
+                            onDismiss: {
+                                withAnimation(.spring(duration: 0.20, bounce: 0.06)) { showPageOverview = false }
+                            }
+                        )
+                        .padding(28)
+                        .transition(.opacity.combined(with: .scale(scale: 0.95)))
+                    }
+                    .transition(.opacity)
+                }
             }
             .animation(.easeOut(duration: 0.14), value: showCommandPalette)
+            .animation(.spring(duration: 0.22, bounce: 0.08), value: showPageOverview)
             .onChange(of: showCommandPalette) { _, shown in
                 if shown { customToolHost.reloadIfNeeded() }
             }
@@ -591,6 +712,46 @@ struct ContentView: View {
         }
     }
 
+    private func insertStarterDiagram(_ starter: StarterDiagram) {
+        var next = document.model
+        let layerID = activeLayer ?? next.layers.first?.id ?? Layer(name: "Layer 1").id
+        if next.layers.isEmpty {
+            next.layers = [Layer(id: layerID, name: "Layer 1")]
+        }
+        let inserted = starter.elements(on: layerID)
+        next.elements.append(contentsOf: inserted)
+        document.commit(next, actionName: starter.actionName, undoManager: undoManager)
+        flashRequest = FlashRequest(elements: Set(inserted.map(\.id)))
+        zoomRequest = ZoomRequest(action: .zoomToFit)
+    }
+
+    private func selectionViewRect(in canvasSize: CGSize) -> CGRect? {
+        let model = selectionStyle.shown
+        let selected = model.elements.filter { selection.contains($0.id) }
+        guard !selected.isEmpty else { return nil }
+        let index = Dictionary(uniqueKeysWithValues: model.elements.map { ($0.id, $0) })
+        var union = CGRect.null
+        for e in selected {
+            if e.kind == .connector {
+                let pts = Connector.route(of: e, in: model, index: index).points
+                for pt in pts {
+                    union = union.union(CGRect(origin: pt, size: .zero))
+                }
+            } else {
+                union = union.union(e.frame)
+            }
+        }
+        guard !union.isNull else { return nil }
+        let viewRect = CGRect(
+            x: union.minX * viewportZoom + viewportPan.x,
+            y: union.minY * viewportZoom + viewportPan.y,
+            width: union.width * viewportZoom,
+            height: union.height * viewportZoom
+        )
+        let visible = CGRect(origin: .zero, size: canvasSize)
+        return viewRect.intersects(visible) ? viewRect : nil
+    }
+
     private var designPopoverAnchorPoint: CGPoint? {
         if let anchor = designState.draftAnchor, designState.draftPageID == document.currentPageID {
             return DesignThread(pageID: document.currentPageID, anchor: anchor, fallbackPoint: designState.draftFallbackPoint)
@@ -614,8 +775,7 @@ struct ContentView: View {
             if let newPage = new.page(document.currentPageID) {
                 let oldByID = Dictionary(uniqueKeysWithValues: (old.page(document.currentPageID)?.elements ?? []).map { ($0.id, $0) })
                 let changed = Set(newPage.elements.compactMap { el -> UUID? in
-                    guard el.kind != .connector else { return nil }
-                    return oldByID[el.id] != el ? el.id : nil
+                    oldByID[el.id] != el ? el.id : nil
                 })
                 if !changed.isEmpty {
                     flashRequest = FlashRequest(elements: changed)
@@ -725,11 +885,25 @@ extension ContentView {
         list.append(PaletteAction(id: "view.zoomActual", title: "Actual Size (100%)", category: "View", symbol: "1.magnifyingglass", shortcut: "⌘0") {
             zoomRequest = ZoomRequest(action: .actualSize)
         })
-        list.append(PaletteAction(id: "view.grid", title: showGrid ? "Hide Dot Grid" : "Show Dot Grid", category: "View", symbol: "grid", shortcut: "⌘'") {
+        list.append(PaletteAction(id: "view.grid", title: showGrid ? "Hide Grid" : "Show Grid", category: "View", symbol: "grid", shortcut: "⌘'") {
             showGrid.toggle()
+        })
+        let currentGridStyle = CanvasGridStyle(rawValue: gridStyleRaw) ?? .dots
+        list.append(PaletteAction(id: "view.gridStyle", title: "Cycle Grid Style (\(currentGridStyle.label) → \(currentGridStyle.next.label))", category: "View", symbol: "square.grid.3x3", shortcut: nil) {
+            showGrid = true
+            gridStyleRaw = currentGridStyle.next.rawValue
+        })
+        list.append(PaletteAction(id: "view.paperGrain", title: paperGrain ? "Hide Paper Grain" : "Show Paper Grain", category: "View", symbol: "sparkles.rectangle.stack", shortcut: nil) {
+            paperGrain.toggle()
         })
         list.append(PaletteAction(id: "view.rulers", title: showRulers ? "Hide Rulers & Guides" : "Show Rulers & Guides", category: "View", symbol: "ruler", shortcut: "⇧⌘R") {
             showRulers.toggle()
+        })
+        list.append(PaletteAction(id: "view.minimap", title: showMinimap ? "Hide Minimap" : "Show Minimap", category: "View", symbol: "map", shortcut: "⌥⌘M") {
+            withAnimation(.spring(duration: 0.22, bounce: 0.10)) { showMinimap.toggle() }
+        })
+        list.append(PaletteAction(id: "view.pageOverview", title: "Page Overview", category: "View", symbol: "square.grid.2x2", shortcut: "⇧⌘P") {
+            withAnimation(.spring(duration: 0.22, bounce: 0.08)) { showPageOverview = true }
         })
         list.append(PaletteAction(id: "view.library", title: showLibrary ? "Hide Library" : "Show Library", category: "View", symbol: "books.vertical", shortcut: "⌥⌘L") {
             withAnimation(.snappy(duration: 0.18)) { showLibrary.toggle() }
@@ -855,13 +1029,18 @@ enum StructureSubtab: String, CaseIterable, Identifiable {
 private struct InspectorTabBar: View {
     @Binding var selection: SidebarTab
     @State private var hovered: SidebarTab?
+    @Namespace private var activePill
 
     var body: some View {
         HStack(spacing: 4) {
             ForEach(SidebarTab.allCases) { tab in
                 let isSelected = selection == tab
                 let isHovered = hovered == tab
-                Button { selection = tab } label: {
+                Button {
+                    withAnimation(.spring(duration: 0.22, bounce: 0.12)) {
+                        selection = tab
+                    }
+                } label: {
                     VStack(spacing: 3) {
                         Image(systemName: tab.symbol)
                             .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
@@ -871,19 +1050,30 @@ private struct InspectorTabBar: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 5)
                     .foregroundStyle(isSelected ? Color.accentColor : .secondary)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(isSelected ? Color.accentColor.opacity(0.14) : (isHovered ? Color.primary.opacity(0.06) : .clear))
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: 6))
+                    .background {
+                        if isSelected {
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Color.accentColor.opacity(0.14))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .strokeBorder(Color.accentColor.opacity(0.24), lineWidth: 0.5)
+                                )
+                                .matchedGeometryEffect(id: "activeInspectorTab", in: activePill)
+                        } else if isHovered {
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Color.primary.opacity(0.06))
+                        }
+                    }
+                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TactilePressButtonStyle())
                 .onHover { hovered = $0 ? tab : (hovered == tab ? nil : hovered) }
                 .help(tab.help)
                 .accessibilityLabel(tab.rawValue)
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
+        .animation(.spring(duration: 0.22, bounce: 0.12), value: selection)
     }
 }
 
@@ -1002,11 +1192,10 @@ struct Inspector: View {
                     CompactSlider(value: style.binding(\.strokeWidth, "Change Stroke Width"), range: 1...12, format: Self.points)
                 }
                 InspectorRow(label: "Line") {
-                    Picker("Line", selection: style.binding(\.dash, "Change Line Style")) {
-                        ForEach(StyleChoices.dashes, id: \.0) { Text($0.1).tag($0.0) }
-                    }
-                    .labelsHidden()
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    LineStyleSwatches(
+                        dash: style.binding(\.dash, "Change Line Style"),
+                        isSketchy: style.isSketchy
+                    )
                 }
             }
         }
@@ -1032,11 +1221,10 @@ struct Inspector: View {
                         .padding(.leading, 70)
                 }
                 InspectorRow(label: "Pattern") {
-                    Picker("Pattern", selection: style.binding(\.fillStyle, "Change Fill Pattern")) {
-                        ForEach(StyleChoices.fills, id: \.0) { Text($0.1).tag($0.0) }
-                    }
-                    .labelsHidden()
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    FillPatternSwatches(
+                        fillStyle: style.binding(\.fillStyle, "Change Fill Pattern"),
+                        isSketchy: style.isSketchy
+                    )
                 }
                 if style.binding(\.fillStyle, "").wrappedValue == .grid {
                     let cell = style.binding(\.cellSize, "Change Grid Size")
@@ -1099,25 +1287,13 @@ struct Inspector: View {
             Divider()
             InspectorSection("Connector") {
                 InspectorRow(label: "Routing") {
-                    Picker("Routing", selection: style.routing) {
-                        ForEach(StyleChoices.routings, id: \.0) { Text($0.1).tag($0.0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
+                    RoutingSwatches(routing: style.routing)
                 }
                 InspectorRow(label: "Start") {
-                    Picker("Start", selection: style.head(\.startHead, "Change Start Arrowhead")) {
-                        ForEach(StyleChoices.heads, id: \.0) { Text($0.1).tag($0.0) }
-                    }
-                    .labelsHidden()
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    ArrowheadSwatches(head: style.head(\.startHead, "Change Start Arrowhead"), isStart: true)
                 }
                 InspectorRow(label: "End") {
-                    Picker("End", selection: style.head(\.endHead, "Change End Arrowhead")) {
-                        ForEach(StyleChoices.heads, id: \.0) { Text($0.1).tag($0.0) }
-                    }
-                    .labelsHidden()
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    ArrowheadSwatches(head: style.head(\.endHead, "Change End Arrowhead"), isStart: false)
                 }
                 Toggle("Hop over crossings", isOn: style.hops)
                     .help("Draw a small arc where the line crosses a connector beneath it")
@@ -1271,12 +1447,8 @@ struct Inspector: View {
     // MARK: Page
 
     @ViewBuilder private var pageTab: some View {
-        Section("Page") {
-            Picker("Theme", selection: themeBinding) {
-                Text("Automatic").tag("")
-                ForEach(Theme.all) { t in Text(t.name).tag(t.id) }
-                if let custom = document.model.customTheme { Text(custom.name).tag("custom") }
-            }
+        Section("Theme") {
+            ThemeSwatchGrid(selection: themeBinding, customTheme: document.model.customTheme)
             if document.model.customTheme == nil {
                 Button("Make a Theme of Its Own") {
                     var next = document.model
@@ -1288,6 +1460,8 @@ struct Inspector: View {
             } else {
                 CustomThemeEditor(document: document, undoManager: undoManager)
             }
+        }
+        Section("Guides") {
             Toggle("Rulers and guides", isOn: $showRulers)
             if showRulers { GuidesEditor(document: document, undoManager: undoManager) }
         }
