@@ -14,6 +14,7 @@ public enum Renderer {
         var x, y, w, h: Double
         var seed: UInt32
         var roughness, bowing, strokeWidth: Double
+        var cornerRadius: Double
         var fillStyle: FillStyle
         var cell: Double
         var pathHash: Int
@@ -21,9 +22,11 @@ public enum Renderer {
 
     struct ConnectorKey: Hashable {
         var seed: UInt32
-        var roughness, bowing, strokeWidth: Double
+        var roughness, bowing, strokeWidth, cornerRadius: Double
         var routing: Routing
         var startHead, endHead: Arrowhead
+        var midHead: Arrowhead?
+        var midHeadPosition: Double?
         var startPort, endPort: Port?
         var ax, ay, bx, by: Double
         var waypoints: [Waypoint]?
@@ -74,7 +77,72 @@ public enum Renderer {
     private static func shapeKey(_ e: Element, tag: UInt8) -> ShapeKey {
         ShapeKey(tag: tag, kind: e.kind, x: e.x, y: e.y, w: e.width, h: e.height, seed: e.seed,
                  roughness: e.style.roughness, bowing: e.style.bowing, strokeWidth: e.style.strokeWidth,
+                 cornerRadius: e.style.cornerRadius ?? 0,
                  fillStyle: e.style.fillStyle, cell: e.style.fillStyle == .grid ? e.style.cellSize : 0, pathHash: e.path?.hashValue ?? e.subpaths?.hashValue ?? 0)
+    }
+
+    /// Clamped corner radius for a rectangle-like frame.
+    static func clampedRadius(_ r: CGRect, _ radius: Double?) -> Double {
+        guard let radius, radius > 0 else { return 0 }
+        return min(radius, min(r.width, r.height) / 2)
+    }
+
+    /// Exact rounded rectangle using cubic Bézier quarter-circle arcs (k ≈ 0.5522847498) so Swift and dottie.js
+    /// produce byte-identical SVG paths.
+    static func roundedRectPath(_ r: CGRect, radius: Double) -> CGPath {
+        let cr = min(radius, min(r.width, r.height) / 2)
+        guard cr > 0 else { return CGPath(rect: r, transform: nil) }
+        let k = cr * 0.5522847498
+        let x0 = r.minX, y0 = r.minY, x1 = r.maxX, y1 = r.maxY
+        let p = CGMutablePath()
+        p.move(to: CGPoint(x: x0 + cr, y: y0))
+        p.addLine(to: CGPoint(x: x1 - cr, y: y0))
+        p.addCurve(to: CGPoint(x: x1, y: y0 + cr),
+                   control1: CGPoint(x: x1 - cr + k, y: y0),
+                   control2: CGPoint(x: x1, y: y0 + cr - k))
+        p.addLine(to: CGPoint(x: x1, y: y1 - cr))
+        p.addCurve(to: CGPoint(x: x1 - cr, y: y1),
+                   control1: CGPoint(x: x1, y: y1 - cr + k),
+                   control2: CGPoint(x: x1 - cr + k, y: y1))
+        p.addLine(to: CGPoint(x: x0 + cr, y: y1))
+        p.addCurve(to: CGPoint(x: x0, y: y1 - cr),
+                   control1: CGPoint(x: x0 + cr - k, y: y1),
+                   control2: CGPoint(x: x0, y: y1 - cr + k))
+        p.addLine(to: CGPoint(x: x0, y: y0 + cr))
+        p.addCurve(to: CGPoint(x: x0 + cr, y: y0),
+                   control1: CGPoint(x: x0, y: y0 + cr - k),
+                   control2: CGPoint(x: x0 + cr - k, y: y0))
+        p.closeSubpath()
+        return p
+    }
+
+    /// Sketchy rounded rectangle: four hand-drawn straight edges joined by clean quarter-circle corner arcs.
+    private static func sketchyRoundedRect(_ r: CGRect, radius: Double, rng: inout SeededRNG, roughness: Double, bowing: Double) -> CGPath {
+        let cr = min(radius, min(r.width, r.height) / 2)
+        let k = cr * 0.5522847498
+        let x0 = r.minX, y0 = r.minY, x1 = r.maxX, y1 = r.maxY
+        let out = CGMutablePath()
+        if x1 - x0 > 2 * cr {
+            Rough.line(CGPoint(x: x0 + cr, y: y0), CGPoint(x: x1 - cr, y: y0), rng: &rng, roughness: roughness, bowing: bowing, preserveEnds: true, into: out)
+        }
+        out.move(to: CGPoint(x: x1 - cr, y: y0))
+        out.addCurve(to: CGPoint(x: x1, y: y0 + cr), control1: CGPoint(x: x1 - cr + k, y: y0), control2: CGPoint(x: x1, y: y0 + cr - k))
+        if y1 - y0 > 2 * cr {
+            Rough.line(CGPoint(x: x1, y: y0 + cr), CGPoint(x: x1, y: y1 - cr), rng: &rng, roughness: roughness, bowing: bowing, preserveEnds: true, into: out)
+        }
+        out.move(to: CGPoint(x: x1, y: y1 - cr))
+        out.addCurve(to: CGPoint(x: x1 - cr, y: y1), control1: CGPoint(x: x1, y: y1 - cr + k), control2: CGPoint(x: x1 - cr + k, y: y1))
+        if x1 - x0 > 2 * cr {
+            Rough.line(CGPoint(x: x1 - cr, y: y1), CGPoint(x: x0 + cr, y: y1), rng: &rng, roughness: roughness, bowing: bowing, preserveEnds: true, into: out)
+        }
+        out.move(to: CGPoint(x: x0 + cr, y: y1))
+        out.addCurve(to: CGPoint(x: x0, y: y1 - cr), control1: CGPoint(x: x0 + cr - k, y: y1), control2: CGPoint(x: x0, y: y1 - cr + k))
+        if y1 - y0 > 2 * cr {
+            Rough.line(CGPoint(x: x0, y: y1 - cr), CGPoint(x: x0, y: y0 + cr), rng: &rng, roughness: roughness, bowing: bowing, preserveEnds: true, into: out)
+        }
+        out.move(to: CGPoint(x: x0, y: y0 + cr))
+        out.addCurve(to: CGPoint(x: x0 + cr, y: y0), control1: CGPoint(x: x0, y: y0 + cr - k), control2: CGPoint(x: x0 + cr - k, y: y0))
+        return out
     }
 
     /// Outline path for an element. roughness == 0 gives exact geometry.
@@ -90,7 +158,9 @@ public enum Renderer {
         let rough = e.style.roughness
         switch e.kind {
         case .rectangle, .note, .image:
-            if rough <= 0 { return CGPath(rect: r, transform: nil) }
+            let cr = clampedRadius(r, e.style.cornerRadius)
+            if rough <= 0 { return cr > 0 ? roundedRectPath(r, radius: cr) : CGPath(rect: r, transform: nil) }
+            if cr > 0 { return sketchyRoundedRect(r, radius: cr, rng: &rng, roughness: rough, bowing: e.style.bowing) }
             return Rough.polygon([CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY),
                                   CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.minX, y: r.maxY)],
                                  rng: &rng, roughness: rough, bowing: e.style.bowing)
@@ -178,8 +248,10 @@ public enum Renderer {
         let route = Connector.route(of: e, in: doc, index: index)
         let hops = c.hops == true ? hopCrossings(of: e, route: route, in: doc, index: index) : []
         let key = ConnectorKey(seed: e.seed, roughness: e.style.roughness, bowing: e.style.bowing,
-                               strokeWidth: e.style.strokeWidth, routing: c.routing, startHead: c.startHead,
-                               endHead: c.endHead, startPort: c.start.port, endPort: c.end.port,
+                               strokeWidth: e.style.strokeWidth, cornerRadius: e.style.cornerRadius ?? 0,
+                               routing: c.routing, startHead: c.startHead, endHead: c.endHead,
+                               midHead: c.midHead, midHeadPosition: c.midHeadPosition,
+                               startPort: c.start.port, endPort: c.end.port,
                                ax: a.x, ay: a.y, bx: b.x, by: b.y, waypoints: c.waypoints, hops: hops)
         let parts = cache.connector(key) { computeConnector(for: e, route: route, hops: hops) }
         return (parts.0, parts.1)
@@ -295,21 +367,43 @@ public enum Renderer {
         switch route {
         case .polyline(let pts):
             let r = hopRadius(e.style.strokeWidth)
+            let elbowRadius = (c.routing == .elbow && pts.count >= 3) ? (e.style.cornerRadius ?? 0) : 0
+            var cornerR = [Double](repeating: 0, count: pts.count)
+            if elbowRadius > 0 {
+                for i in 1..<(pts.count - 1) {
+                    let l1 = hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y)
+                    let l2 = hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y)
+                    cornerR[i] = min(elbowRadius, l1 / 2, l2 / 2)
+                }
+            }
             for i in 0..<max(pts.count - 1, 0) {
                 let p = pts[i], q = pts[i + 1]
                 let length = hypot(q.x - p.x, q.y - p.y)
                 let u = length > 0 ? CGPoint(x: (q.x - p.x) / length, y: (q.y - p.y) / length) : .zero
                 func at(_ d: Double) -> CGPoint { CGPoint(x: p.x + u.x * d, y: p.y + u.y * d) }
-                var from = p
+                let trimStart = cornerR[i]
+                let trimEnd = cornerR[i + 1]
+                let segStart = trimStart > 0 ? at(trimStart) : p
+                let segEnd = trimEnd > 0 ? at(length - trimEnd) : q
+                var from = segStart
                 for d in i < hops.count ? hops[i] : [] {
+                    if d - r < trimStart || d + r > length - trimEnd { continue }
                     let s = at(d - r), t = at(d + r)
                     if rough <= 0 { path.move(to: from); path.addLine(to: s) }
                     else { Rough.line(from, s, rng: &rng, roughness: rough, bowing: bow, preserveEnds: true, into: path) }
                     hop(from: s, to: t, u: u, radius: r)
                     from = t
                 }
-                if rough <= 0 { path.move(to: from); path.addLine(to: q) }
-                else { Rough.line(from, q, rng: &rng, roughness: rough, bowing: bow, preserveEnds: true, into: path) }
+                if rough <= 0 { path.move(to: from); path.addLine(to: segEnd) }
+                else { Rough.line(from, segEnd, rng: &rng, roughness: rough, bowing: bow, preserveEnds: true, into: path) }
+                if trimEnd > 0, i + 2 < pts.count {
+                    let next = pts[i + 2]
+                    let nl = hypot(next.x - q.x, next.y - q.y)
+                    let nu = nl > 0 ? CGPoint(x: (next.x - q.x) / nl, y: (next.y - q.y) / nl) : .zero
+                    let exitPt = CGPoint(x: q.x + nu.x * trimEnd, y: q.y + nu.y * trimEnd)
+                    path.move(to: segEnd)
+                    path.addQuadCurve(to: exitPt, control: q)
+                }
             }
         case .curve(let pts):
             let r = hopRadius(e.style.strokeWidth)
@@ -377,6 +471,26 @@ public enum Renderer {
         if pts.count > 1 {
             head(c.endHead, tip: pts[pts.count - 1], from: pts[pts.count - 2])
             head(c.startHead, tip: pts[0], from: pts[1])
+            if let mid = c.midHead, mid != .none {
+                let pos = min(max(c.midHeadPosition ?? 0.5, 0.05), 0.95)
+                let segs = (0..<(pts.count - 1)).map { hypot(pts[$0 + 1].x - pts[$0].x, pts[$0 + 1].y - pts[$0].y) }
+                let total = segs.reduce(0, +)
+                if total > 0 {
+                    var rem = total * pos
+                    for i in segs.indices {
+                        if rem <= segs[i] || i == segs.count - 1 {
+                            let t = segs[i] > 0 ? rem / segs[i] : 0
+                            let tip = CGPoint(x: pts[i].x + (pts[i + 1].x - pts[i].x) * t,
+                                              y: pts[i].y + (pts[i + 1].y - pts[i].y) * t)
+                            let dx = pts[i + 1].x - pts[i].x, dy = pts[i + 1].y - pts[i].y
+                            let from = CGPoint(x: tip.x - dx, y: tip.y - dy)
+                            head(mid, tip: tip, from: from)
+                            break
+                        }
+                        rem -= segs[i]
+                    }
+                }
+            }
         }
         return (path, solid)
     }
@@ -421,14 +535,21 @@ public enum Renderer {
 
     /// How big a connector's label is, wherever it sits.
     public static func labelSize(for e: Element) -> CGSize {
-        let text = e.text ?? ""
-        let size = textSize(text.isEmpty ? "Label" : text, fontSize: e.style.fontSize, font: e.style.font, maxWidth: 200)
+        let raw = e.text ?? ""
+        let text = e.style.richText == true ? RichText.plainText(raw) : raw
+        let size = textSize(text.isEmpty ? "Label" : text, fontSize: e.style.fontSize, font: e.style.font,
+                            weight: e.style.fontWeight ?? .regular, italic: e.style.italic == true,
+                            letterSpacing: e.style.letterSpacing, maxWidth: 200)
         return CGSize(width: max(size.width + 12, 44), height: size.height + 6)
     }
 
-    static func textSize(_ s: String, fontSize: Double, font family: String? = nil, maxWidth: Double) -> CGSize {
-        let font = Fonts.font(family, size: fontSize)
-        let str = CFAttributedStringCreate(nil, s as CFString, [kCTFontAttributeName: font] as CFDictionary)!
+    static func textSize(_ s: String, fontSize: Double, font family: String? = nil,
+                         weight: FontWeight = .regular, italic: Bool = false,
+                         letterSpacing: Double? = nil, maxWidth: Double) -> CGSize {
+        let font = Fonts.font(family, size: fontSize, weight: weight, italic: italic)
+        var attrs: [CFString: Any] = [kCTFontAttributeName: font]
+        if let ls = letterSpacing, abs(ls) > 1e-9 { attrs[kCTKernAttributeName] = ls }
+        let str = CFAttributedStringCreate(nil, s as CFString, attrs as CFDictionary)!
         let setter = CTFramesetterCreateWithAttributedString(str)
         let size = CTFramesetterSuggestFrameSizeWithConstraints(setter, CFRange(), nil, CGSize(width: maxWidth, height: .greatestFiniteMagnitude), nil)
         return CGSize(width: ceil(size.width), height: ceil(size.height))
@@ -513,7 +634,9 @@ public enum Renderer {
             p.addLines(between: [CGPoint(x: r.midX, y: r.minY), CGPoint(x: r.maxX, y: r.midY),
                                  CGPoint(x: r.midX, y: r.maxY), CGPoint(x: r.minX, y: r.midY)])
             p.closeSubpath(); return p
-        default: return CGPath(rect: r, transform: nil)
+        default:
+            let cr = clampedRadius(r, e.style.cornerRadius)
+            return cr > 0 ? roundedRectPath(r, radius: cr) : CGPath(rect: r, transform: nil)
         }
     }
 
@@ -638,7 +761,11 @@ public enum Renderer {
             if let t = e.text, !t.isEmpty, lod?.showsText(fontSize: e.style.fontSize) ?? true {
                 let r = labelRect(for: e, in: document, index: index)
                 if let background { ctx.setFillColor(background); ctx.fill(r) }
-                drawText(t, in: r, fontSize: e.style.fontSize, font: e.style.font, color: e.labelColor.cgColor, ctx: ctx, centered: true)
+                drawText(t, in: r, fontSize: e.style.fontSize, font: e.style.font,
+                         weight: e.style.fontWeight ?? .regular, italic: e.style.italic == true,
+                         letterSpacing: e.style.letterSpacing, textAlign: e.style.textAlign,
+                         richText: e.style.richText == true, palette: document.palette,
+                         color: e.labelColor.cgColor, ctx: ctx, centered: true)
             }
             return
         }
@@ -655,7 +782,11 @@ public enum Renderer {
         }
         if e.kind == .text {
             if lod?.showsText(fontSize: e.style.fontSize) ?? true {
-                drawText(e.text ?? "", in: e.frame, fontSize: e.style.fontSize, font: e.style.font, color: e.style.stroke.cgColor, ctx: ctx)
+                drawText(e.text ?? "", in: e.frame, fontSize: e.style.fontSize, font: e.style.font,
+                         weight: e.style.fontWeight ?? .regular, italic: e.style.italic == true,
+                         letterSpacing: e.style.letterSpacing, textAlign: e.style.textAlign,
+                         richText: e.style.richText == true, palette: document?.palette ?? Theme.lightPalette,
+                         color: e.style.stroke.cgColor, ctx: ctx)
             }
             return
         }
@@ -663,7 +794,22 @@ public enum Renderer {
             drawImage(e, in: ctx)
             return
         }
-        if e.kind == .note, e.style.fill.a > 0 { // a soft drop shadow lifts the note off the page
+        if let spec = e.style.shadow?.spec, lod?.sketchy ?? true {
+            ctx.saveGState()
+            let shadowColor = CGColor(srgbRed: 15.0 / 255.0, green: 23.0 / 255.0, blue: 42.0 / 255.0, alpha: spec.opacity)
+            ctx.setShadow(offset: CGSize(width: 0, height: -spec.dy), blur: spec.blur, color: shadowColor)
+            if e.style.fill.a > 0, e.kind != .freehand {
+                ctx.addPath(fillPath(for: e))
+                ctx.setFillColor(e.style.fill.cgColor)
+                ctx.fillPath(using: e.evenOdd == true ? .evenOdd : .winding)
+            } else if e.style.stroke.a > 0 {
+                ctx.addPath(outline(for: e))
+                applyStroke()
+                ctx.strokePath()
+            }
+            ctx.restoreGState()
+        }
+        if e.kind == .note, e.style.shadow == nil, e.style.fill.a > 0 { // a soft drop shadow lifts the note off the page
             ctx.addPath(fillPath(for: e).copy(using: [CGAffineTransform(translationX: Note.shadowOffset.width, y: Note.shadowOffset.height)])!)
             ctx.setFillColor(CGColor(gray: 0, alpha: 0.14 * e.style.fill.a))
             ctx.fillPath()
@@ -701,7 +847,11 @@ public enum Renderer {
             return
         }
         if let t = e.text, !t.isEmpty, lod?.showsText(fontSize: e.style.fontSize) ?? true {
-            drawText(t, in: e.labelFrame, fontSize: e.style.fontSize, font: e.style.font, color: e.labelColor.cgColor, ctx: ctx, centered: true)
+            drawText(t, in: e.labelFrame, fontSize: e.style.fontSize, font: e.style.font,
+                     weight: e.style.fontWeight ?? .regular, italic: e.style.italic == true,
+                     letterSpacing: e.style.letterSpacing, textAlign: e.style.textAlign,
+                     richText: e.style.richText == true, palette: document?.palette ?? Theme.lightPalette,
+                     color: e.labelColor.cgColor, ctx: ctx, centered: true)
         }
     }
 
@@ -737,8 +887,14 @@ public enum Renderer {
         ctx.strokePath()
     }
 
-    static func drawText(_ s: String, in rect: CGRect, fontSize: Double, font: String? = nil, color: CGColor, ctx: CGContext, centered: Bool = false) {
-        let (frame, box) = textFrame(s, in: rect, fontSize: fontSize, font: font, color: color, centered: centered)
+    static func drawText(_ s: String, in rect: CGRect, fontSize: Double, font: String? = nil,
+                         weight: FontWeight = .regular, italic: Bool = false,
+                         letterSpacing: Double? = nil, textAlign: TextAlign? = nil,
+                         richText: Bool = false, palette: [PaletteColor] = Theme.lightPalette,
+                         color: CGColor, ctx: CGContext, centered: Bool = false) {
+        let (frame, box) = textFrame(s, in: rect, fontSize: fontSize, font: font, weight: weight, italic: italic,
+                                     letterSpacing: letterSpacing, textAlign: textAlign,
+                                     richText: richText, palette: palette, color: color, centered: centered)
         // CoreText draws y-up; flip locally within the top-left-origin context.
         ctx.saveGState()
         ctx.translateBy(x: 0, y: box.minY + box.maxY)
@@ -748,15 +904,31 @@ public enum Renderer {
     }
 
     /// `s` laid out as `drawText` draws it: the CoreText frame and the box (top-left coordinates) it fills.
-    static func textFrame(_ s: String, in rect: CGRect, fontSize: Double, font family: String? = nil, color: CGColor, centered: Bool) -> (frame: CTFrame, box: CGRect) {
-        let font = Fonts.font(family, size: fontSize)
-        var align: CTTextAlignment = centered ? .center : .left
+    static func textFrame(_ s: String, in rect: CGRect, fontSize: Double, font family: String? = nil,
+                          weight: FontWeight = .regular, italic: Bool = false,
+                          letterSpacing: Double? = nil, textAlign: TextAlign? = nil,
+                          richText: Bool = false, palette: [PaletteColor] = Theme.lightPalette,
+                          color: CGColor, centered: Bool) -> (frame: CTFrame, box: CGRect) {
+        let resolvedAlign = textAlign ?? (centered ? .center : .left)
+        var align: CTTextAlignment = switch resolvedAlign {
+        case .left: .left
+        case .center: .center
+        case .right: .right
+        }
         let para = withUnsafeBytes(of: &align) { buf -> CTParagraphStyle in
             var setting = CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: buf.baseAddress!)
             return CTParagraphStyleCreate(&setting, 1)
         }
-        let attrs: [CFString: Any] = [kCTFontAttributeName: font, kCTForegroundColorAttributeName: color, kCTParagraphStyleAttributeName: para]
-        let str = CFAttributedStringCreate(nil, s as CFString, attrs as CFDictionary)!
+        let str: CFAttributedString
+        if richText {
+            str = RichText.attributedString(s, fontSize: fontSize, font: family, baseWeight: weight, baseItalic: italic,
+                                            baseColor: color, letterSpacing: letterSpacing, para: para, palette: palette)
+        } else {
+            let font = Fonts.font(family, size: fontSize, weight: weight, italic: italic)
+            var attrs: [CFString: Any] = [kCTFontAttributeName: font, kCTForegroundColorAttributeName: color, kCTParagraphStyleAttributeName: para]
+            if let ls = letterSpacing, abs(ls) > 1e-9 { attrs[kCTKernAttributeName] = ls }
+            str = CFAttributedStringCreate(nil, s as CFString, attrs as CFDictionary)!
+        }
         let setter = CTFramesetterCreateWithAttributedString(str)
         let size = CTFramesetterSuggestFrameSizeWithConstraints(setter, CFRange(), nil, CGSize(width: rect.width, height: .greatestFiniteMagnitude), nil)
         let y = centered ? rect.midY - size.height / 2 : rect.minY

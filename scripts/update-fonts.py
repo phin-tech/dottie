@@ -23,6 +23,19 @@ COMMIT = "47d54ca1ebb14fd864695f1d39dc734f39017c33"
 
 # family -> (directory in google/fonts, {face: (file, axis locations)})
 FONTS = {
+    "Inter": ("ofl/inter", {
+        "regular": ("Inter[opsz,wght].ttf", {"opsz": 18, "wght": 400}),
+        "medium": ("Inter[opsz,wght].ttf", {"opsz": 18, "wght": 500}),
+        "semibold": ("Inter[opsz,wght].ttf", {"opsz": 18, "wght": 600}),
+        "bold": ("Inter[opsz,wght].ttf", {"opsz": 18, "wght": 700}),
+        "italic": ("Inter-Italic[opsz,wght].ttf", {"opsz": 18, "wght": 400}),
+        "boldItalic": ("Inter-Italic[opsz,wght].ttf", {"opsz": 18, "wght": 700}),
+    }),
+    "JetBrains Mono": ("ofl/jetbrainsmono", {
+        "regular": ("JetBrainsMono[wght].ttf", {"wght": 400}),
+        "medium": ("JetBrainsMono[wght].ttf", {"wght": 500}),
+        "bold": ("JetBrainsMono[wght].ttf", {"wght": 700}),
+    }),
     "Caveat": ("ofl/caveat", {
         "regular": ("Caveat[wght].ttf", {"wght": 400}),
         "bold": ("Caveat[wght].ttf", {"wght": 700}),
@@ -55,12 +68,13 @@ def face(raw: bytes, location: dict | None, family: str, face: str) -> bytes:
     if location is not None:
         font = instancer.instantiateVariableFont(font, location)
     bold, italic = face in ("bold", "boldItalic"), face in ("italic", "boldItalic")
+    weights = {"regular": 400, "medium": 500, "semibold": 600, "bold": 700, "italic": 400, "boldItalic": 700}
     # What CoreText reads a face's traits from, set plainly rather than trusting each source's names.
-    font["OS/2"].usWeightClass = 700 if bold else 400
+    font["OS/2"].usWeightClass = weights[face]
     sel = font["OS/2"].fsSelection & ~0b1100001  # clear italic, bold, regular
-    font["OS/2"].fsSelection = sel | (1 if italic else 0) | (0b100000 if bold else 0) | (0 if bold or italic else 0b1000000)
+    font["OS/2"].fsSelection = sel | (1 if italic else 0) | (0b100000 if bold else 0) | (0 if bold or italic or face in ("medium", "semibold") else 0b1000000)
     font["head"].macStyle = (1 if bold else 0) | (2 if italic else 0)
-    style = {"regular": "Regular", "bold": "Bold", "italic": "Italic", "boldItalic": "Bold Italic"}[face]
+    style = {"regular": "Regular", "medium": "Medium", "semibold": "SemiBold", "bold": "Bold", "italic": "Italic", "boldItalic": "Bold Italic"}[face]
     names = font["name"]
     for rec in list(names.names):
         if rec.nameID in (16, 17, 21, 22, 25):

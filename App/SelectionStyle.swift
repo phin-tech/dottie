@@ -203,6 +203,62 @@ struct SelectionStyle {
         return Binding(get: { selectedConnectors.first?.connector?[keyPath: kp] ?? fallback },
                        set: { v in editConnectors(name) { $0[keyPath: kp] = v } })
     }
+
+    var midHead: Binding<Arrowhead> {
+        Binding(get: { selectedConnectors.first?.connector?.midHead ?? .none },
+                set: { v in editConnectors("Change Mid Arrowhead") { $0.midHead = v == .none ? nil : v } })
+    }
+
+    var cornerRadius: Binding<Double> {
+        let raw = binding(\.cornerRadius, "Change Corner Radius")
+        return Binding(get: { raw.wrappedValue ?? 0 }, set: { raw.wrappedValue = $0 > 0 ? $0.rounded() : nil })
+    }
+
+    var fontWeight: Binding<FontWeight> {
+        let raw = binding(\.fontWeight, "Change Font Weight")
+        return Binding(get: { raw.wrappedValue ?? .regular }, set: { raw.wrappedValue = $0 == .regular ? nil : $0 })
+    }
+
+    var italic: Binding<Bool> {
+        let raw = binding(\.italic, "Toggle Italic")
+        return Binding(get: { raw.wrappedValue == true }, set: { raw.wrappedValue = $0 ? true : nil })
+    }
+
+    var richText: Binding<Bool> {
+        let raw = binding(\.richText, "Toggle Rich Text")
+        return Binding(get: { raw.wrappedValue == true }, set: { raw.wrappedValue = $0 ? true : nil })
+    }
+
+    var letterSpacing: Binding<Double> {
+        let raw = binding(\.letterSpacing, "Change Letter Spacing")
+        return Binding(get: { raw.wrappedValue ?? 0 }, set: { raw.wrappedValue = abs($0) > 0.05 ? ($0 * 2).rounded() / 2 : nil })
+    }
+
+    var textAlign: Binding<DottieKit.TextAlign> {
+        let raw = binding(\.textAlign, "Change Text Alignment")
+        let fallback: DottieKit.TextAlign = selected.first?.kind == .text ? .left : .center
+        return Binding(get: { raw.wrappedValue ?? fallback }, set: { raw.wrappedValue = $0 })
+    }
+
+    var shadow: Binding<DottieKit.ShadowStyle> {
+        let raw = binding(\.shadow, "Change Shadow")
+        return Binding(get: { raw.wrappedValue ?? .none }, set: { raw.wrappedValue = $0 == .none ? nil : $0 })
+    }
+
+    /// Applies the modern editorial look preset to new shapes (and the page when nothing is selected).
+    func applyModernPreset() {
+        newStyle.wrappedValue = .modern
+        if selection.isEmpty {
+            edit("Apply Modern Style") { next in
+                try? DiagramOps.applyStylePreset(&next, preset: "modern")
+            }
+        } else {
+            let ids = Array(selection)
+            edit("Apply Modern Style") { next in
+                try? DiagramOps.applyStylePreset(&next, preset: "modern", ids: ids)
+            }
+        }
+    }
 }
 
 /// The choices the style controls offer, written once for the bar and the Style tab.
@@ -211,9 +267,11 @@ enum StyleChoices {
     static let dashes: [(DashStyle, String)] = [(.solid, "Solid"), (.dashed, "Dashed"), (.dotted, "Dotted")]
     static let routings: [(Routing, String)] = [(.straight, "Straight"), (.curved, "Curved"), (.elbow, "Elbow")]
     static let heads: [(Arrowhead, String)] = [(.none, "None"), (.arrow, "Arrow"), (.triangle, "Triangle"), (.dot, "Dot"), (.bar, "Bar")]
+    static let weights: [(FontWeight, String)] = [(.regular, "Regular"), (.medium, "Medium"), (.semibold, "Semibold"), (.bold, "Bold")]
+    static let shadows: [(DottieKit.ShadowStyle, String)] = [(.none, "None"), (.subtle, "Subtle"), (.card, "Card"), (.lifted, "Lifted")]
 }
 
-/// The font text is set in: Helvetica Neue, one of the handwriting fonts Dottie bundles (and embeds in exports),
+/// The font text is set in: Helvetica Neue, one of the fonts Dottie bundles (and embeds in exports),
 /// or one installed on this Mac, which exports name but never embed.
 struct FontMenu: View {
     @Binding var font: String?
@@ -222,8 +280,11 @@ struct FontMenu: View {
     var body: some View {
         Menu(font.map { Fonts.bundledFamily($0) ?? $0 } ?? Fonts.defaultFamily) {
             item(nil, Fonts.defaultFamily)
+            Section("Clean") {
+                ForEach(Fonts.cleanBundled, id: \.self) { item($0, $0) }
+            }
             Section("Handwriting") {
-                ForEach(Fonts.bundled, id: \.self) { item($0, $0) }
+                ForEach(Fonts.handwritingBundled, id: \.self) { item($0, $0) }
             }
             Menu("On This Mac") {
                 ForEach(Self.installed, id: \.self) { item($0, $0) }

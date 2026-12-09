@@ -23,6 +23,35 @@ public enum FillStyle: String, Codable, Sendable, CaseIterable {
     case grid
 }
 public enum DashStyle: String, Codable, Sendable, CaseIterable { case solid, dashed, dotted }
+public enum FontWeight: String, Codable, Sendable, CaseIterable {
+    case regular, medium, semibold, bold
+
+    /// CSS `font-weight` attribute value, or nil for regular (default).
+    public var cssValue: String? {
+        switch self {
+        case .regular: nil
+        case .medium: "500"
+        case .semibold: "600"
+        case .bold: "700"
+        }
+    }
+}
+
+public enum ShadowStyle: String, Codable, Sendable, CaseIterable {
+    case none, subtle, card, lifted
+
+    /// Shadow parameters in points: vertical offset, blur radius, and flood opacity.
+    public var spec: (dy: Double, blur: Double, opacity: Double)? {
+        switch self {
+        case .none: nil
+        case .subtle: (1, 3, 0.08)
+        case .card: (4, 12, 0.10)
+        case .lifted: (8, 24, 0.14)
+        }
+    }
+}
+
+public enum TextAlign: String, Codable, Sendable, CaseIterable { case left, center, right }
 
 public struct Style: Codable, Equatable, Sendable {
     public var stroke: RGBA = .black
@@ -51,6 +80,20 @@ public struct Style: Codable, Equatable, Sendable {
     /// Which of `fill`, `stroke` and `textColor` are palette colors, by name (ADR 0005); they are set from the page's
     /// palette whenever it changes.
     public var named: ColorNames?
+    /// Corner radius in points for rectangles (and elbow connector bends); nil or 0 is sharp corners.
+    public var cornerRadius: Double?
+    /// Weight of text and labels; nil is `.regular`.
+    public var fontWeight: FontWeight?
+    /// Whether text and labels are italic; nil is false.
+    public var italic: Bool?
+    /// Soft elevation shadow for shapes; nil is `.none`.
+    public var shadow: ShadowStyle?
+    /// When true, text and labels parse lightweight inline formatting (`**bold**`, `*italic*`, `[text](color)`).
+    public var richText: Bool?
+    /// Extra tracking between characters in points; nil or 0 is normal.
+    public var letterSpacing: Double?
+    /// Horizontal alignment for text boxes and shape labels; nil is `.left` for text boxes and `.center` for labels.
+    public var textAlign: TextAlign?
     public init() {}
 
     public static let defaultGridSize = 50.0
@@ -85,6 +128,13 @@ public struct Style: Codable, Equatable, Sendable {
         dashOffset = try c.decodeIfPresent(Double.self, forKey: .dashOffset).flatMap { $0.isFinite ? $0 : nil }
         textColor = try c.decodeIfPresent(RGBA.self, forKey: .textColor)
         named = ((try? c.decodeIfPresent(ColorNames.self, forKey: .named)) ?? nil).flatMap { $0.isEmpty ? nil : $0 }
+        cornerRadius = ((try? c.decodeIfPresent(Double.self, forKey: .cornerRadius)) ?? nil).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        fontWeight = ((try? c.decodeIfPresent(FontWeight.self, forKey: .fontWeight)) ?? nil).flatMap { $0 == .regular ? nil : $0 }
+        italic = ((try? c.decodeIfPresent(Bool.self, forKey: .italic)) ?? nil).flatMap { $0 ? true : nil }
+        shadow = ((try? c.decodeIfPresent(ShadowStyle.self, forKey: .shadow)) ?? nil).flatMap { $0 == .none ? nil : $0 }
+        richText = ((try? c.decodeIfPresent(Bool.self, forKey: .richText)) ?? nil).flatMap { $0 ? true : nil }
+        letterSpacing = ((try? c.decodeIfPresent(Double.self, forKey: .letterSpacing)) ?? nil).flatMap { $0.isFinite && abs($0) > 1e-9 ? min(max($0, -4), 24) : nil }
+        textAlign = (try? c.decodeIfPresent(TextAlign.self, forKey: .textAlign)) ?? nil
     }
 }
 

@@ -10,6 +10,9 @@ dottie \(version): render and manage Dottie drawings from the command line.
 USAGE
   dottie render <file.dottie | file.mmd>... [-o <out>] [options]
   dottie inspect <file.dottie> [-p <page>] [--at <seconds>]... [--state <vars>] [--disk]
+  dottie check <file.dottie> [-p <page>] [--profile general|flowchart|architecture] [--annotate <out.png>] [--fix] [--json] [--strict]
+  dottie layout <file.dottie> [-p <page>] [--mode layered|tidy|grid|row|column|comparison|radial] [--direction TB|LR]
+                [--rank-gap <px>] [--node-gap <px>] [--fit-text] [-o <out.dottie>]
   dottie simulate <file.dottie> [-p <page>] [--scene <name>] [--click <element> | --wait <s> | --snapshot <out.png>]...
                   [--record <out.mp4|gif|png>]
   dottie library list
@@ -62,6 +65,34 @@ INSPECT
       --at <seconds>    A time to inspect; repeat for several.
       --state <vars>    Starting values for the page's variables, as for render.
       --disk            Read the saved file, not the app's open copy with its unsaved edits.
+
+CHECK
+  Runs deterministic preflight critique (text overflow, WCAG contrast, shape overlaps, tight gaps, near-alignment,
+  connectors through shapes, label collisions, crossings without hops, container hygiene, and interactive wiring).
+
+  -p, --page <page>     Page to check (default the first).
+      --profile <p>     general (default), flowchart, or architecture.
+      --annotate <png>  Write an annotated PNG highlighting each finding with F1/F2 badges.
+      --fix             Apply safe deterministic fixes (writes to -o, or updates the input file).
+  -o, --output <path>   Destination .dottie file when --fix is set.
+      --json            Print the full structured report as JSON.
+      --strict          Exit 1 if any errors remain (useful in CI).
+      --at <seconds>    For an animated page, the second to inspect.
+      --state <vars>    Starting values for the page's variables.
+      --disk            Read the saved file, not the app's open copy.
+
+LAYOUT
+  Re-lays out a page using layered (container-aware), tidy (minimal-displacement), grid, row, column, comparison,
+  or radial layout.
+
+  -p, --page <page>     Page to lay out (default the first).
+      --mode <m>        layered (default), tidy, grid, row, column, comparison, or radial.
+      --direction <d>   TB (default) or LR, for layered mode.
+      --rank-gap <px>   Gap between ranks/rows (default 90).
+      --node-gap <px>   Gap between nodes/columns (default 50).
+      --columns <n>     Columns per row for grid mode.
+      --fit-text        Expand shapes whose labels overflow before laying out.
+  -o, --output <path>   Write the laid-out drawing here (default updates the input file in place).
 
 SIMULATE
   Plays the page as <dottie-player> would, without a browser, through the steps in order, and prints a line
@@ -697,6 +728,166 @@ func runExtension(_ args: [String]) -> Int32 {
     }
 }
 
+func runCheck(_ args: [String]) -> Int32 {
+    var input: String?, page: String?, profileName = "general", annotateOut: String?, output: String?
+    var at: Double?, state: [String: Var] = [:], asJSON = false, doFix = false, strict = false, disk = false, scale = 2.0
+    var i = 0
+    while i < args.count {
+        let a = args[i]
+        func value() -> String {
+            i += 1
+            guard i < args.count else { fail("\(a) needs a value", code: 2) }
+            return args[i]
+        }
+        switch a {
+        case "-p", "--page": page = value()
+        case "--profile": profileName = value()
+        case "--annotate": annotateOut = value()
+        case "-o", "--output": output = value()
+        case "-s", "--scale":
+            guard let n = Double(value()), n >= 0.25, n <= 8 else { fail("--scale must be 0.25 to 8", code: 2) }
+            scale = n
+        case "--at":
+            guard let n = Double(value()), n.isFinite, n >= 0 else { fail("--at must be a time in seconds", code: 2) }
+            at = n
+        case "--state":
+            do { try parseState(value(), into: &state) } catch let e as CLIError { fail(e.message, code: 2) } catch { fail("\(error)") }
+        case "--json": asJSON = true
+        case "--fix": doFix = true
+        case "--strict": strict = true
+        case "--disk": disk = true
+        default:
+            if a.hasPrefix("-") || input != nil { fail("unknown option \(a)", code: 2) }
+            input = a
+        }
+        i += 1
+    }
+    guard let input else { fail("check needs a .dottie file", code: 2) }
+    guard let profile = LayoutCritique.Profile(rawValue: profileName) else {
+        fail("--profile must be general, flowchart, or architecture", code: 2)
+    }
+    let inURL = absolute(input)
+    var file: DottieFile
+    do {
+        file = try drawing(at: inURL, named: input, onDisk: try? Data(contentsOf: inURL), disk: disk, verb: "checking")
+    } catch let e as CLIError { fail(e.message) } catch { fail("\(error)") }
+    let p: Int
+    if let page {
+        guard let idx = file.pageIndex(matching: page) else { fail("\(input): no page '\(page)'") }
+        p = idx
+    } else {
+        p = 0
+    }
+
+    if doFix {
+        let fixResult = LayoutCritique.fix(&file.pages[p], profile: profile)
+        if !fixResult.changedElements.isEmpty || output != nil {
+            let dest = output.map(absolute) ?? inURL
+            do {
+                try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try file.encoded().write(to: dest, options: .atomic)
+            } catch { fail("could not write \(dest.path): \(error.localizedDescription)") }
+        }
+    }
+
+    let posedPage = file.pages[p].starting(with: state)
+    let doc = at.map(posedPage.resolved) ?? posedPage.still
+    let report = LayoutCritique.analyze(doc, profile: profile)
+
+    if let annotateOut, !doc.elements.isEmpty {
+        let outURL = absolute(annotateOut)
+        guard let png = LayoutCritique.annotatedPNG(doc, report: report, scale: scale) else {
+            fail("could not render annotated PNG")
+        }
+        do {
+            try FileManager.default.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try png.write(to: outURL, options: .atomic)
+        } catch { fail("could not write \(outURL.path): \(error.localizedDescription)") }
+    }
+
+    if asJSON {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? enc.encode(report), let s = String(data: data, encoding: .utf8) {
+            print(s)
+        }
+    } else {
+        let s = report.summary
+        print("\(input) (\(file.pages[p].name), profile: \(profile.rawValue)): \(s.errors) errors, \(s.warnings) warnings, \(s.suggestions) suggestions (\(s.fixable) fixable)")
+        for f in report.findings {
+            let fixTag = f.fix.map { " [fix: \($0.rawValue)]" } ?? ""
+            print("  [\(f.severity.rawValue.uppercased())] \(f.id) \(f.kind.rawValue): \(f.message)\(fixTag)")
+        }
+        for w in report.stateWarnings {
+            print("  [WIRING] \(w)")
+        }
+        if let annotateOut {
+            print("  Annotated image: \(annotateOut)")
+        }
+    }
+    return (strict && report.summary.errors > 0) ? 1 : 0
+}
+
+func runLayout(_ args: [String]) -> Int32 {
+    var input: String?, page: String?, output: String?, modeName = "layered", dirName = "TB"
+    var rankGap = 90.0, nodeGap = 50.0, columns: Int?, fitText = false
+    var i = 0
+    while i < args.count {
+        let a = args[i]
+        func value() -> String {
+            i += 1
+            guard i < args.count else { fail("\(a) needs a value", code: 2) }
+            return args[i]
+        }
+        switch a {
+        case "-p", "--page": page = value()
+        case "-o", "--output": output = value()
+        case "--mode": modeName = value()
+        case "--direction": dirName = value()
+        case "--rank-gap":
+            guard let n = Double(value()), n >= 0 else { fail("--rank-gap must be a non-negative number", code: 2) }
+            rankGap = n
+        case "--node-gap":
+            guard let n = Double(value()), n >= 0 else { fail("--node-gap must be a non-negative number", code: 2) }
+            nodeGap = n
+        case "--columns":
+            guard let n = Int(value()), n >= 1 else { fail("--columns must be >= 1", code: 2) }
+            columns = n
+        case "--fit-text": fitText = true
+        default:
+            if a.hasPrefix("-") || input != nil { fail("unknown option \(a)", code: 2) }
+            input = a
+        }
+        i += 1
+    }
+    guard let input else { fail("layout needs a .dottie file", code: 2) }
+    guard let mode = DiagramOps.LayoutMode(rawValue: modeName) else {
+        fail("--mode must be one of \(DiagramOps.LayoutMode.allCases.map(\.rawValue).joined(separator: ", "))", code: 2)
+    }
+    guard let dir = LayoutDirection(rawValue: dirName) else { fail("--direction must be TB or LR", code: 2) }
+    let inURL = absolute(input)
+    var file: DottieFile
+    do {
+        file = try DottieFile.decode(Data(contentsOf: inURL))
+    } catch { fail("could not read \(input): \(error.localizedDescription)") }
+    let p: Int
+    if let page {
+        guard let idx = file.pageIndex(matching: page) else { fail("\(input): no page '\(page)'") }
+        p = idx
+    } else {
+        p = 0
+    }
+    DiagramOps.autoLayout(&file.pages[p], direction: dir, mode: mode, rankGap: rankGap, nodeGap: nodeGap,
+                          columns: columns, fitText: fitText)
+    let dest = output.map(absolute) ?? inURL
+    do {
+        try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try file.encoded().write(to: dest, options: .atomic)
+    } catch { fail("could not write \(dest.path): \(error.localizedDescription)") }
+    print("Laid out \(file.pages[p].name) (\(mode.rawValue)) -> \(dest.path)")
+    return 0
+}
+
 let argv = Array(CommandLine.arguments.dropFirst())
 // `dottie <command> --help` prints the usage, rather than reading --help as a file or folder.
 if argv.count > 1, argv.dropFirst().contains(where: { $0 == "-h" || $0 == "--help" }) {
@@ -713,6 +904,10 @@ case "render":
     exit(runRender(Array(argv.dropFirst())))
 case "inspect":
     exit(runInspect(Array(argv.dropFirst())))
+case "check", "lint":
+    exit(runCheck(Array(argv.dropFirst())))
+case "layout":
+    exit(runLayout(Array(argv.dropFirst())))
 case "simulate", "sim":
     exit(runSimulate(Array(argv.dropFirst())))
 case "library", "lib":

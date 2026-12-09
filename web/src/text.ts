@@ -2,7 +2,9 @@
 // ascent, descent and leading, for Helvetica Neue and the bundled handwriting fonts (Fonts.swift). Used for
 // connector label boxes, packet pills and notes, so they come out the size Dottie makes them.
 
+import type { PaletteColor, RGBA } from "./model.ts";
 import { type Face, type FamilyMetrics, families } from "./metrics.ts";
+import { LIGHT_PALETTE } from "./theme.ts";
 
 export type { Face };
 
@@ -25,10 +27,16 @@ export function familyMetrics(font: string | null | undefined): FamilyMetrics {
   return families[bundledFamily(font) ?? DEFAULT_FAMILY];
 }
 
-/** The face text that is `bold` and `italic` is set in: that face, or regular when the font lacks it. */
-export function faceOf(fam: FamilyMetrics, bold: boolean, italic: boolean): Face {
-  const want: Face = bold ? (italic ? "boldItalic" : "bold") : italic ? "italic" : "regular";
-  return fam.faces[want] ? want : "regular";
+/** The face text that is `bold`/`weight` and `italic` is set in: that face, or nearest available fallback. */
+export function faceOf(fam: FamilyMetrics, bold: boolean | "regular" | "medium" | "semibold" | "bold", italic: boolean): Face {
+  const weight = typeof bold === "boolean" ? (bold ? "bold" : "regular") : bold;
+  const want: Face = italic
+    ? (weight === "bold" || weight === "semibold" ? "boldItalic" : "italic")
+    : weight;
+  if (fam.faces[want]) return want;
+  if (want === "semibold" && fam.faces.bold) return "bold";
+  if (want === "boldItalic") return fam.faces.bold ? "bold" : fam.faces.italic ? "italic" : "regular";
+  return "regular";
 }
 
 /** The SVG `font-family` for text in `font`: its name, then the fallbacks (Fonts.cssFamily). */
@@ -39,19 +47,21 @@ export function cssFamily(font: string | null | undefined): string {
   return `${/^[\p{L}\p{N} -]+$/u.test(name) ? name : `'${name}'`}, ${CSS_FALLBACK}`;
 }
 
-/** Width of a run of text at `fontSize`, kerned. */
-export function measure(s: string, fontSize: number, face: Face = "regular", font?: string | null): number {
+/** Width of a run of text at `fontSize`, kerned (with optional extra `letterSpacing` in points). */
+export function measure(s: string, fontSize: number, face: Face = "regular", font?: string | null, letterSpacing = 0): number {
   const fam = familyMetrics(font);
   const f = fam.faces[face] ?? fam.faces.regular;
   const fallback = f.w["n"];
   let w = 0;
   let prev = "";
+  let count = 0;
   for (const ch of s) {
     w += f.w[ch] ?? fallback;
     if (prev) w += f.k[prev + ch] ?? 0;
     prev = ch;
+    count++;
   }
-  return (w * fontSize) / 1000;
+  return (w * fontSize) / 1000 + (count > 1 && letterSpacing ? (count - 1) * letterSpacing : 0);
 }
 
 /** Height of one line, and what each further line adds, for the regular face: CoreText puts baselines on
@@ -129,10 +139,92 @@ export function wrap(s: string, fontSize: number, maxWidth: number, face: Face =
 }
 
 /** The size CoreText suggests for `s` wrapped at `maxWidth`, rounded up (Renderer.textSize). */
-export function textSize(s: string, fontSize: number, maxWidth: number, font?: string | null): { width: number; height: number } {
+export function textSize(s: string, fontSize: number, maxWidth: number, font?: string | null, face: Face = "regular", letterSpacing = 0): { width: number; height: number } {
   if (s === "") return { width: 0, height: 0 };
-  const lines = wrap(s, fontSize, maxWidth, "regular", font);
-  const width = Math.max(...lines.map((l) => measure(l.trimEnd(), fontSize, "regular", font)));
+  const f = faceOf(familyMetrics(font), face === "bold" || face === "boldItalic" ? "bold" : face === "medium" ? "medium" : face === "semibold" ? "semibold" : "regular", face === "italic" || face === "boldItalic");
+  const lines = wrap(s, fontSize, maxWidth, f, font);
+  const width = Math.max(...lines.map((l) => measure(l.trimEnd(), fontSize, f, font, letterSpacing)));
   const [first, next] = lineHeights(fontSize, font);
   return { width: Math.ceil(width - 1e-9), height: Math.ceil(first + next * (lines.length - 1) - 1e-9) };
+}
+
+export interface RichSpan { text: string; bold: boolean; italic: boolean; color: RGBA | null }
+
+function parseHexColor(raw: string): RGBA | null {
+  const s = raw.trim().replace(/^#/, "");
+  if (s.length === 3 && /^[0-9a-fA-F]{3}$/.test(s)) {
+    return { r: parseInt(s[0] + s[0], 16) / 255, g: parseInt(s[1] + s[1], 16) / 255, b: parseInt(s[2] + s[2], 16) / 255, a: 1 };
+  }
+  if (s.length === 6 && /^[0-9a-fA-F]{6}$/.test(s)) {
+    return { r: parseInt(s.slice(0, 2), 16) / 255, g: parseInt(s.slice(2, 4), 16) / 255, b: parseInt(s.slice(4, 6), 16) / 255, a: 1 };
+  }
+  if (s.length === 8 && /^[0-9a-fA-F]{8}$/.test(s)) {
+    return { r: parseInt(s.slice(0, 2), 16) / 255, g: parseInt(s.slice(2, 4), 16) / 255, b: parseInt(s.slice(4, 6), 16) / 255, a: parseInt(s.slice(6, 8), 16) / 255 };
+  }
+  return null;
+}
+
+function resolveRichColor(raw: string, palette: PaletteColor[]): RGBA | null {
+  const s = raw.trim();
+  if (s.startsWith("#")) return parseHexColor(s);
+  const lower = s.toLowerCase();
+  return palette.find((p) => p.name.toLowerCase() === lower)?.color ?? null;
+}
+
+function parseRich(chars: string[], bold: boolean, italic: boolean, col: RGBA | null, palette: PaletteColor[]): RichSpan[] {
+  const out: RichSpan[] = [];
+  let buf = "";
+  const flush = (): void => { if (buf) { out.push({ text: buf, bold, italic, color: col }); buf = ""; } };
+  let i = 0;
+  const n = chars.length;
+  while (i < n) {
+    if (i + 1 < n && chars[i] === "*" && chars[i + 1] === "*") {
+      let end = -1;
+      for (let j = i + 2; j + 1 < n; j++) { if (chars[j] === "*" && chars[j + 1] === "*") { end = j; break; } }
+      if (end > i + 2) {
+        flush();
+        out.push(...parseRich(chars.slice(i + 2, end), true, italic, col, palette));
+        i = end + 2;
+        continue;
+      }
+    }
+    if (chars[i] === "*") {
+      const end = chars.indexOf("*", i + 1);
+      if (end > i + 1) {
+        flush();
+        out.push(...parseRich(chars.slice(i + 1, end), bold, true, col, palette));
+        i = end + 1;
+        continue;
+      }
+    }
+    if (chars[i] === "[") {
+      const cb = chars.indexOf("]", i + 1);
+      if (cb > i + 1 && cb + 1 < n && chars[cb + 1] === "(") {
+        const cp = chars.indexOf(")", cb + 2);
+        if (cp > cb + 2) {
+          const resolved = resolveRichColor(chars.slice(cb + 2, cp).join(""), palette);
+          if (resolved) {
+            flush();
+            out.push(...parseRich(chars.slice(i + 1, cb), bold, italic, resolved, palette));
+            i = cp + 1;
+            continue;
+          }
+        }
+      }
+    }
+    buf += chars[i];
+    i++;
+  }
+  flush();
+  return out;
+}
+
+/** Parses one line of inline rich text (**bold**, *italic*, [text](color)) matching RichText.swift. */
+export function parseRichLine(line: string, palette: PaletteColor[] = LIGHT_PALETTE): RichSpan[] {
+  return parseRich([...line], false, false, null, palette);
+}
+
+/** Strips inline rich text markers for measurement. */
+export function richPlainText(source: string, palette: PaletteColor[] = LIGHT_PALETTE): string {
+  return source.split("\n").map((l) => parseRichLine(l, palette).map((s) => s.text).join("")).join("\n");
 }

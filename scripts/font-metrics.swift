@@ -8,12 +8,22 @@ import CoreGraphics
 
 let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
 let chars = (32...126).map { String(UnicodeScalar($0)!) } + "•◦–—→←↑↓’‘“”…×·✓☐☑é".map { String($0) }
-let faces = [("regular", false, false), ("bold", true, false), ("italic", false, true), ("boldItalic", true, true)]
+let faces: [(String, String, Bool)] = [
+    ("regular", "regular", false),
+    ("medium", "medium", false),
+    ("semibold", "semibold", false),
+    ("bold", "bold", false),
+    ("italic", "regular", true),
+    ("boldItalic", "bold", true),
+]
 
-func font(_ name: String, bold: Bool = false, italic: Bool = false) -> CTFont {
+func font(_ name: String, weight: String = "regular", italic: Bool = false) -> CTFont {
+    if name == "Helvetica Neue", weight == "medium", !italic {
+        return CTFontCreateWithName("HelveticaNeue-Medium" as CFString, 1000, nil)
+    }
     let f = CTFontCreateWithName(name as CFString, 1000, nil)
     var t: CTFontSymbolicTraits = []
-    if bold { t.insert(.traitBold) }
+    if weight == "bold" || weight == "semibold" { t.insert(.traitBold) }
     if italic { t.insert(.traitItalic) }
     return t.isEmpty ? f : CTFontCreateCopyWithSymbolicTraits(f, 1000, nil, t, t) ?? f
 }
@@ -52,7 +62,7 @@ func fallback(_ base: CTFont) -> [String: [Double]] {
 
 var families: [String: Any] = [:]
 var helvetica: [String: Any] = [:]
-for (key, bold, italic) in faces { helvetica[key] = measure(font("Helvetica Neue", bold: bold, italic: italic)) }
+for (key, weight, italic) in faces { helvetica[key] = measure(font("Helvetica Neue", weight: weight, italic: italic)) }
 families["Helvetica Neue"] = ["faces": helvetica, "fallback": fallback(font("Helvetica Neue"))]
 
 // The bundled fonts, loaded from their files as DottieKit loads them (Fonts.swift): only the faces they have.
@@ -76,7 +86,7 @@ var ts = """
 // measuring with the same numbers puts dottie.js's label boxes and wrapping exactly where Dottie's are, whatever
 // fonts the browser has. Characters not listed measure as "n". Generated: do not edit.
 
-export type Face = "regular" | "bold" | "italic" | "boldItalic";
+export type Face = "regular" | "medium" | "semibold" | "bold" | "italic" | "boldItalic";
 export interface FaceMetrics { ascent: number; descent: number; leading: number; w: Record<string, number>; k: Record<string, number> }
 export interface FamilyMetrics {
   /** The faces the font has; text in a face it lacks is set in its regular face. */

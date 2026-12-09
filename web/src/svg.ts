@@ -4,14 +4,14 @@
 import { type Index, connectorBounds, indexOf, midpoint } from "./connector.ts";
 import { BAND, isFloor, lineColor, rock } from "./dungeon.ts";
 import { angle, frame, labelColor, resolvingInk, rotatedBounds } from "./element.ts";
-import { type Element, type Page, type RGBA, allowedURL, black, orderedElements, webLink } from "./model.ts";
+import { type Element, type FontWeight, type Page, type RGBA, type ShadowStyle, allowedURL, black, orderedElements, webLink } from "./model.ts";
 import { noteMarkup } from "./note.ts";
 import { color, escapeXML } from "./svg-util.ts";
 import { Path, type Rect, fmt, inset, midX, midY, union } from "./path.ts";
 import { cellSize, connectorParts, dashPattern, fillPath, hachurePath, outline } from "./shapes.ts";
 import { expandingSymbols, hasInstances } from "./symbols.ts";
-import { cssFamily, textSize } from "./text.ts";
-import { pageTheme } from "./theme.ts";
+import { cssFamily, faceOf, familyMetrics, parseRichLine, richPlainText, textSize } from "./text.ts";
+import { LIGHT_PALETTE, pageTheme } from "./theme.ts";
 import { cameraView, frameTimes, resolved } from "./timeline.ts";
 
 /** The drawing's extent plus `padding`; a floor's rock hatching reaches past its shape. */
@@ -91,6 +91,20 @@ function makePlan(page: Page): Plan {
 }
 
 
+const SHADOW_SPECS: Record<Exclude<ShadowStyle, "none">, { dy: number; blur: number; opacity: number }> = {
+  subtle: { dy: 1, blur: 3, opacity: 0.08 },
+  card: { dy: 4, blur: 12, opacity: 0.10 },
+  lifted: { dy: 8, blur: 24, opacity: 0.14 },
+};
+const SHADOW_ORDER: Exclude<ShadowStyle, "none">[] = ["subtle", "card", "lifted"];
+
+function cssWeight(w: FontWeight | null | undefined): string | null {
+  if (w === "medium") return "500";
+  if (w === "semibold") return "600";
+  if (w === "bold") return "700";
+  return null;
+}
+
 const opacity = (c: RGBA, attr: string): string => (c.a < 1 ? ` ${attr}="${fmt(c.a)}"` : "");
 
 /** The opening `<svg>` tag for `b`, with the page color behind everything when `paint`. */
@@ -120,6 +134,16 @@ export function svgParts(page: Page, background: RGBA | null, fixed?: Rect, link
   const parts: Part[] = [];
   const index = indexOf(d);
   const ordered = orderedElements(d);
+  const usedShadows = SHADOW_ORDER.filter((sh) =>
+    ordered.some((e) => visible.has(e.layerID) && e.style.shadow === sh && e.kind !== "connector" && e.kind !== "text" && e.kind !== "freehand"),
+  );
+  if (usedShadows.length > 0 && (!only || only("shadow-defs"))) {
+    const filters = usedShadows.map((sh) => {
+      const spec = SHADOW_SPECS[sh];
+      return `<filter id="dottie-shadow-${sh}" x="-25%" y="-25%" width="150%" height="150%"><feDropShadow dx="0" dy="${fmt(spec.dy)}" stdDeviation="${fmt(spec.blur / 2)}" flood-color="#0f172a" flood-opacity="${fmt(spec.opacity)}"/></filter>`;
+    }).join("");
+    parts.push({ key: "shadow-defs", markup: `<defs>${filters}</defs>\n` });
+  }
   const floors = ordered.filter((e) => visible.has(e.layerID) && isFloor(e));
   const rockMarkup = only && !only("rock") ? "" : rock(floors).map((r) =>
     `<path d="${r.path.data()}" fill="none" stroke="${color(r.ink)}"${opacity(r.ink, "stroke-opacity")} stroke-width="${fmt(r.width)}" stroke-linecap="round"/>\n`).join("");
@@ -149,8 +173,10 @@ export function svg(page: Page, background: RGBA | null = { r: 1, g: 1, b: 1, a:
 /** Where a connector's label sits. */
 export function labelRect(e: Element, index: Index): Rect {
   const m = midpoint(e, index);
-  const text = e.text ?? "";
-  const size = textSize(text === "" ? "Label" : text, e.style.fontSize, 200, e.style.font);
+  const raw = e.text ?? "";
+  const text = e.style.richText === true ? richPlainText(raw) : raw;
+  const face = faceOf(familyMetrics(e.style.font), e.style.fontWeight ?? "regular", e.style.italic === true);
+  const size = textSize(text === "" ? "Label" : text, e.style.fontSize, 200, e.style.font, face, e.style.letterSpacing ?? 0);
   const w = Math.max(size.width + 12, 44), h = size.height + 6;
   return { x: m.x - w / 2, y: m.y - h / 2, width: w, height: h };
 }
@@ -189,12 +215,12 @@ function svgElement(e: Element, index: Index, labelBackground: RGBA | null, page
       if (text) {
         const lr = labelRect(e, index);
         if (labelBackground) s += `<rect x="${fmt(lr.x)}" y="${fmt(lr.y)}" width="${fmt(lr.width)}" height="${fmt(lr.height)}" fill="${color(labelBackground)}"/>\n`;
-        s += textElement(text, lr, e, true);
+        s += textElement(text, lr, e, true, page);
       }
       return s;
     }
     case "text":
-      return textElement(text ?? "", frame(e), e, false);
+      return textElement(text ?? "", frame(e), e, false, page);
     case "image": {
       const f = frame(e);
       let s = "";
@@ -208,24 +234,27 @@ function svgElement(e: Element, index: Index, labelBackground: RGBA | null, page
     case "freehand":
       return `<path d="${outline(e).data()}" fill="none" ${strokeAttrs}/>\n`;
     case "rectangle": case "ellipse": case "diamond": case "path": case "note": {
-      let s = "";
-      if (e.kind === "note" && e.style.fill.a > 0) {
-        s += `<path d="${fillPath(e).translated(2, 3).data()}" fill="#000000" fill-opacity="${fmt(0.14 * e.style.fill.a)}" stroke="none"/>\n`;
+      let shape = "";
+      if (e.kind === "note" && !e.style.shadow && e.style.fill.a > 0) {
+        shape += `<path d="${fillPath(e).translated(2, 3).data()}" fill="#000000" fill-opacity="${fmt(0.14 * e.style.fill.a)}" stroke="none"/>\n`;
       }
       if (e.style.fill.a > 0) {
         const rule = e.evenOdd === true ? ` fill-rule="evenodd"` : "";
         if (e.style.fillStyle === "solid") {
-          s += `<path d="${fillPath(e).data()}" fill="${color(e.style.fill)}"${opacity(e.style.fill, "fill-opacity")}${rule} stroke="none"/>\n`;
+          shape += `<path d="${fillPath(e).data()}" fill="${color(e.style.fill)}"${opacity(e.style.fill, "fill-opacity")}${rule} stroke="none"/>\n`;
         } else if (e.style.fillStyle === "grid") {
           const line = lineColor(e.style.fill);
-          s += `<path d="${fillPath(e).data()}" fill="${color(e.style.fill)}"${opacity(e.style.fill, "fill-opacity")}${rule} stroke="none"/>\n`;
-          s += `<path d="${hachurePath(e).data()}" fill="none" stroke="${color(line)}"${opacity(line, "stroke-opacity")} stroke-width="1" stroke-linecap="round"/>\n`;
+          shape += `<path d="${fillPath(e).data()}" fill="${color(e.style.fill)}"${opacity(e.style.fill, "fill-opacity")}${rule} stroke="none"/>\n`;
+          shape += `<path d="${hachurePath(e).data()}" fill="none" stroke="${color(line)}"${opacity(line, "stroke-opacity")} stroke-width="1" stroke-linecap="round"/>\n`;
         } else {
-          s += `<path d="${hachurePath(e).data()}" fill="none" stroke="${color(e.style.fill)}"${opacity(e.style.fill, "stroke-opacity")} stroke-width="${fmt(Math.max(1, e.style.strokeWidth / 2))}" stroke-linecap="round"/>\n`;
+          shape += `<path d="${hachurePath(e).data()}" fill="none" stroke="${color(e.style.fill)}"${opacity(e.style.fill, "stroke-opacity")} stroke-width="${fmt(Math.max(1, e.style.strokeWidth / 2))}" stroke-linecap="round"/>\n`;
         }
       }
-      s += `<path d="${outline(e).data()}" fill="none" ${strokeAttrs}/>\n`;
-      if (text) s += e.kind === "note" ? noteMarkup(text, e) : textElement(text, e.kind === "path" || e.kind === "rectangle" ? pathLabelBox(e) : frame(e), e, true);
+      shape += `<path d="${outline(e).data()}" fill="none" ${strokeAttrs}/>\n`;
+      let s = e.style.shadow && e.style.shadow !== "none"
+        ? `<g filter="url(#dottie-shadow-${e.style.shadow})">\n${shape}</g>\n`
+        : shape;
+      if (text) s += e.kind === "note" ? noteMarkup(text, e) : textElement(text, e.kind === "path" || e.kind === "rectangle" ? pathLabelBox(e) : frame(e), e, true, page);
       return s;
     }
     default:
@@ -249,15 +278,39 @@ function pathLabelBox(e: Element): Rect {
   return { x: f.x + r.x * f.width, y: f.y + r.y * f.height, width: r.width * f.width, height: r.height * f.height };
 }
 
-export function textElement(text: string, f: Rect, e: Element, centered: boolean): string {
+export function textElement(text: string, f: Rect, e: Element, centered: boolean, page?: Page): string {
   const size = e.style.fontSize;
   const lines = text.split("\n");
   const lineHeight = size * 1.2;
   const total = lineHeight * lines.length;
-  const x = centered ? midX(f) : f.x;
+  const align = e.style.textAlign ?? (centered ? "center" : "left");
+  const x = align === "center" ? midX(f) : align === "right" ? f.x + f.width : f.x;
   const top = centered ? midY(f) - total / 2 : f.y;
-  let s = `<text x="${fmt(x)}" font-family="${cssFamily(e.style.font)}" font-size="${fmt(size)}" fill="${color(labelColor(e))}"${centered ? ` text-anchor="middle"` : ""}>`;
-  lines.forEach((line, i) => { s += `<tspan x="${fmt(x)}" y="${fmt(top + lineHeight * (i + 0.8))}">${escapeXML(line)}</tspan>`; });
+  let attrs = `x="${fmt(x)}" font-family="${cssFamily(e.style.font)}" font-size="${fmt(size)}"`;
+  const w = cssWeight(e.style.fontWeight);
+  if (w) attrs += ` font-weight="${w}"`;
+  if (e.style.italic === true) attrs += ` font-style="italic"`;
+  if (e.style.letterSpacing && Math.abs(e.style.letterSpacing) > 1e-9) attrs += ` letter-spacing="${fmt(e.style.letterSpacing)}"`;
+  const anchor = align === "center" ? ` text-anchor="middle"` : align === "right" ? ` text-anchor="end"` : "";
+  attrs += ` fill="${color(labelColor(e))}"${anchor}`;
+  let s = `<text ${attrs}>`;
+  const rich = e.style.richText === true;
+  const palette = page ? (pageTheme(page)?.palette ?? LIGHT_PALETTE) : LIGHT_PALETTE;
+  lines.forEach((line, i) => {
+    const y = fmt(top + lineHeight * (i + 0.8));
+    if (rich) {
+      const inner = parseRichLine(line, palette).map((span) => {
+        let a = "";
+        if (span.bold && e.style.fontWeight !== "bold") a += ` font-weight="700"`;
+        if (span.italic && e.style.italic !== true) a += ` font-style="italic"`;
+        if (span.color) a += ` fill="${color(span.color)}"${opacity(span.color, "fill-opacity")}`;
+        return a ? `<tspan${a}>${escapeXML(span.text)}</tspan>` : escapeXML(span.text);
+      }).join("");
+      s += `<tspan x="${fmt(x)}" y="${y}">${inner}</tspan>`;
+    } else {
+      s += `<tspan x="${fmt(x)}" y="${y}">${escapeXML(line)}</tspan>`;
+    }
+  });
   return s + "</text>\n";
 }
 export { color, escapeXML };

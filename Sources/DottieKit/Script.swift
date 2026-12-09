@@ -366,7 +366,16 @@ public enum DottieScript {
                                 gridSize: double("gridSize"), font: string("font"), fontSize: double("fontSize"),
                                 waypoints: try points("waypoints"), hops: bool("hops"),
                                 textColor: try string("textColor").map { $0.isEmpty ? nil : try color("textColor") },
-                                cost: double("cost"), avoid: bool("avoid"))
+                                cost: double("cost"), avoid: bool("avoid"),
+                                cornerRadius: double("cornerRadius"),
+                                fontWeight: try enumValue("fontWeight", as: FontWeight.self),
+                                italic: bool("italic"),
+                                shadow: try enumValue("shadow", as: ShadowStyle.self),
+                                richText: bool("richText"),
+                                letterSpacing: double("letterSpacing"),
+                                textAlign: try enumValue("textAlign", as: TextAlign.self),
+                                midHead: try enumValue("midHead", as: Arrowhead.self),
+                                midHeadPosition: double("midHeadPosition"))
             }
             /// A list of {x, y} points.
             func points(_ k: String) throws -> [CGPoint]? {
@@ -439,6 +448,15 @@ public enum DottieScript {
             if let t = e.text { d["text"] = t; d["fontSize"] = e.style.fontSize }
             if let c = e.style.textColor { d["textColor"] = hex(c) }
             if let f = e.style.font { d["font"] = f }
+            if let w = e.style.fontWeight { d["fontWeight"] = w.rawValue }
+            if e.style.italic == true { d["italic"] = true }
+            if let cr = e.style.cornerRadius { d["cornerRadius"] = cr }
+            if let sh = e.style.shadow { d["shadow"] = sh.rawValue }
+            if e.style.richText == true { d["richText"] = true }
+            if let ls = e.style.letterSpacing { d["letterSpacing"] = ls }
+            if let ta = e.style.textAlign { d["textAlign"] = ta.rawValue }
+            if let mh = e.connector?.midHead { d["midHead"] = mh.rawValue }
+            if let mp = e.connector?.midHeadPosition { d["midHeadPosition"] = mp }
             if e.style.fill.a > 0 { d["fill"] = hex(e.style.fill) }
             if e.style.fillStyle != .solid { d["fillStyle"] = e.style.fillStyle.rawValue }
             if e.style.fillStyle == .grid { d["gridSize"] = e.style.cellSize }
@@ -678,6 +696,18 @@ public enum DottieScript {
                 } else if a.has("theme") {
                     try DiagramOps.setTheme(&doc, id: a.string("theme"))
                 }
+                if let preset = a.string("preset"), !preset.isEmpty {
+                    let ids: [UUID]?
+                    if let rawIDs = a.raw["ids"] as? [String] {
+                        ids = try rawIDs.map { s -> UUID in
+                            guard let u = UUID(uuidString: s) else { throw OpsError.invalid("'\(s)' is not an element id") }
+                            return u
+                        }
+                    } else {
+                        ids = nil
+                    }
+                    try DiagramOps.applyStylePreset(&doc, preset: preset, ids: ids)
+                }
                 var out: [String: Any] = ["theme": doc.customTheme != nil ? "custom" : (doc.theme ?? ""),
                                           "palette": Dictionary(doc.palette.map { ($0.name, hex($0.color)) }, uniquingKeysWith: { a, _ in a })]
                 if let t = doc.resolvedTheme { out["name"] = t.name; out["background"] = hex(t.background); out["ink"] = hex(t.ink) }
@@ -736,8 +766,58 @@ public enum DottieScript {
                 return ids.mapValues(\.uuidString)
 
             case "layout":
-                DiagramOps.autoLayout(&doc, direction: LayoutDirection(rawValue: a.string("direction") ?? "TB") ?? .topToBottom)
+                let mode = try a.enumValue("mode", as: DiagramOps.LayoutMode.self) ?? .layered
+                let dir = LayoutDirection(rawValue: a.string("direction") ?? "TB") ?? .topToBottom
+                let ids: [UUID]? = try (a.raw["ids"] as? [Any]).map { list in
+                    try list.map { v -> UUID in
+                        guard let s = v as? String, let u = UUID(uuidString: s) else { throw OpsError.invalid("ids must be element ids") }
+                        return u
+                    }
+                }
+                let containerID: UUID? = try a.string("containerId").map { s in
+                    guard let u = UUID(uuidString: s) else { throw OpsError.invalid("containerId is not a valid element id") }
+                    return u
+                }
+                DiagramOps.autoLayout(
+                    &doc, direction: dir, mode: mode,
+                    rankGap: a.double("rankGap") ?? 90, nodeGap: a.double("nodeGap") ?? 50,
+                    ids: ids, containerID: containerID, columns: a.double("columns").map(Int.init),
+                    fitText: a.bool("fitText") ?? false
+                )
                 return nil
+
+            case "checkLayout":
+                let profile = try a.enumValue("profile", as: LayoutCritique.Profile.self) ?? .general
+                let report = LayoutCritique.analyze(doc, profile: profile, limit: max(1, a.double("limit").map(Int.init) ?? 60))
+                let data = try JSONEncoder().encode(report)
+                return try JSONSerialization.jsonObject(with: data)
+
+            case "fixLayout":
+                let profile = try a.enumValue("profile", as: LayoutCritique.Profile.self) ?? .general
+                let findingIDs = (a.raw["findings"] as? [Any])?.compactMap { $0 as? String }
+                let fixes: [LayoutCritique.FixAction]? = try (a.raw["fixes"] as? [Any]).map { list in
+                    try list.map { v -> LayoutCritique.FixAction in
+                        guard let s = v as? String, let f = LayoutCritique.FixAction(rawValue: s) else {
+                            throw OpsError.invalid("unknown fix action '\(v)'")
+                        }
+                        return f
+                    }
+                }
+                let result = LayoutCritique.fix(&doc, findings: findingIDs, fixes: fixes, profile: profile)
+                let data = try JSONEncoder().encode(result)
+                return try JSONSerialization.jsonObject(with: data)
+
+            case "arrange":
+                let opName = try a.require("op")
+                guard let op = DiagramOps.ArrangeOp(rawValue: opName) else {
+                    throw OpsError.invalid("unknown arrange op '\(opName)'")
+                }
+                let ids: [UUID] = try ((a.raw["ids"] as? [Any]) ?? []).map { v in
+                    guard let s = v as? String, let u = UUID(uuidString: s) else { throw OpsError.invalid("ids must be element ids") }
+                    return u
+                }
+                let changed = try DiagramOps.arrange(&doc, op: op, ids: ids, gap: a.double("gap"))
+                return changed.map(\.uuidString)
 
             case "bounds":
                 guard !doc.elements.isEmpty else { return ["x": 0, "y": 0, "width": 0, "height": 0] }
@@ -1250,7 +1330,19 @@ public enum DottieScript {
           return Array.isArray(idOrIds) ? call("remove", { ids: idOrIds.map(idOf) }) : call("remove", { id: idOf(idOrIds) });
         },
         build: function (o) { return call("build", o); },
-        layout: function (o) { return call("layout", o); },
+        layout: function (o) {
+          o = merge(o, {});
+          if (o.ids) o.ids = o.ids.map(idOf);
+          if (o.containerId) o.containerId = idOf(o.containerId);
+          return call("layout", o);
+        },
+        checkLayout: function (o) { return call("checkLayout", o); },
+        fixLayout: function (o) { return call("fixLayout", o); },
+        arrange: function (op, ids, o) {
+          var args = merge(o, { op: op });
+          if (ids) args.ids = ids.map(idOf);
+          return call("arrange", args);
+        },
         bounds: function () { return call("bounds"); },
         stencils: function (o) { return call("stencils", o); },
         stencil: function (o) { return call("stencil", o); },
@@ -1509,7 +1601,13 @@ public enum DottieScript {
       dottie.symbols()                 [{id, name, width, height, duration, instances, params?}]
       dottie.update(instance, {playback?, offset?, args?, ...})  instances move, resize, turn and fade like shapes, and take keys
       dottie.breakApart(instance)      replaces it with plain copies of what it shows at rest; returns their ids
-      dottie.layout({direction?})      re-arranges all shapes into ranks along their connectors
+      dottie.layout({mode?, direction?, rankGap?, nodeGap?, ids?, containerId?, columns?, fitText?})  re-arranges shapes \
+    (mode: layered | tidy | grid | row | column | comparison | radial; container-aware in layered mode)
+      dottie.checkLayout({profile?, limit?})  deterministic preflight critique: text overflow, WCAG contrast, overlaps, \
+    tight gaps, near-alignment, connectors through shapes, crossings, container hygiene
+      dottie.fixLayout({profile?, findings?, fixes?})  deterministically fixes selected findings or fix categories with minimal displacement
+      dottie.arrange(op, ids?, {gap?})  surgical polish: align_left|align_center_x|align_right|align_top|align_center_y|\
+    align_bottom|distribute_horizontal|distribute_vertical|match_width|match_height|match_size|fit_text|reroute
 
     Animation (the current page's timeline; export it with `dottie render page.dottie -o out.gif`)
       dottie.timeline({fps?, duration?, boil?, settle?, poster?})  sets and returns {fps, duration, boil, settle, \
@@ -1559,8 +1657,8 @@ public enum DottieScript {
     A handler, function name(state, click) { return {count: state.count + 1}; }, runs when a click with \
     click: {run: "name"} is clicked: in a sealed sandbox (no page, network, timers, Date or Math.random; a time and \
     memory limit), only where allowed (<dottie-player allow-logic>, simulate); elsewhere the click's set and toggle
-      dottie.theme({theme?, name?, background?, ink?, palette?})  the page's theme and palette ({name: hex}); with \
-    options, sets them first (background, ink or palette make the theme the page's own). Colors everywhere also take \
+      dottie.theme({theme?, name?, background?, ink?, palette?, preset?})  the page's theme and palette ({name: hex}); with \
+    options, sets them first (built-ins: paper, white, studio, sepia, blueprint, chalkboard, midnight; background, ink or palette make the theme the page's own; preset: "modern"|"clean"|"sketchy" applies the look across the page). Colors everywhere also take \
     a palette name ("accent", "muted", "danger", "warning", "success", "info", or the page's own); a fill, stroke or \
     text color given by name follows the palette when it changes
       dottie.defineState(name, {initial?, hide?, show?, dim?, down?, dimOpacity?, restyle?, reroute?, toggledBy?, turnedOnBy?, \
@@ -1671,13 +1769,17 @@ public enum DottieScript {
 
     Look fields (any shape or connector): fillStyle solid|hachure|crossHatch|grid, dash solid|dashed|dotted, \
     gridSize 8-400 (cell size of a grid fill: a dungeon floor ruled on a page-wide lattice, Dyson hatching around it), \
-    strokeWidth 0.5-24, bowing 0-3, rotation degrees, startHead/endHead none|arrow|triangle|dot|bar (connectors), \
+    strokeWidth 0.5-24, bowing 0-3, rotation degrees, cornerRadius 0-200 (rounded rectangles and rounded elbow bends), \
+    shadow none|subtle|card|lifted (soft elevation on shapes), startHead/endHead/midHead none|arrow|triangle|dot|bar \
+    (connectors; midHeadPosition 0.05-0.95 places midHead along arc length), \
     waypoints [{x, y}, ...] (connectors: points the line bends through, start to end; [] removes them), hops true|false \
     (connectors: a small hop where the line crosses a connector drawn beneath it), avoid true|false (elbow \
     connectors: go round the shapes in the way instead of through them; dottie.connect turns it on for elbows), cost 0-1000000 (connectors: what \
     flow traffic pays to take the line, default 1; flows take the cheapest route), \
-    font (Caveat, Patrick Hand or Architects Daughter: handwriting, embedded in exports; an installed font, named in \
-    exports but not embedded; "" for Helvetica Neue), fontSize 4-200, textColor hex (a shape's or connector's label; \
+    font (Inter: clean sans, JetBrains Mono: clean mono; Caveat, Patrick Hand or Architects Daughter: handwriting — all embedded in exports; an installed font, named in \
+    exports but not embedded; "" for Helvetica Neue), fontSize 4-200, fontWeight regular|medium|semibold|bold, italic true|false, \
+    letterSpacing -4 to 24 (tracking in points), textAlign left|center|right, \
+    richText true|false (parses **bold**, *italic*, [text](color) inline in text and labels), textColor hex (a shape's or connector's label; \
     "" follows the stroke again; setting stroke on update recolors the label too, as in Excalidraw).
 
     Example

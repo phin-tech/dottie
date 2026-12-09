@@ -30,26 +30,32 @@ user restarts their session before the tools appear. Until then, the command lin
 1. **Pick the file.** Every tool takes an absolute `path` ending in `.dottie`. When the user wants to watch, call
    `open_document` first: each change then appears in the window and is undoable with ⌘Z. Without the app open,
    the tools edit the file directly.
-2. **Lay it out.** For a new diagram, `build_diagram` with nodes and edges: it ranks them and adds connectors that
-   stay attached when shapes move. `sketchy: false` gives the clean look. `import_mermaid` takes a Mermaid flowchart
-   instead.
-3. **Look at it.** `export_png` returns the page as an image. Read it as the user would: overlapping labels, crossed
-   or crowded arrows, text spilling out of shapes, a layout that runs the wrong way. For a quick look at a big page,
+2. **Choose the structure and lay it out.** Match the layout to the concept (not everything is a flowchart — see
+   `references/layout-and-critique.md`): use `build_diagram` for ranked flowcharts/DAGs, `add_container` (with `lanes`)
+   for architecture tiers/swimlanes, `auto_layout` (`mode: layered | tidy | grid | row | column | comparison | radial`,
+   with `rank_gap`, `node_gap`, `ids`, or `container_id`) for structured or scoped arrangement, or `import_mermaid` for
+   Mermaid flowcharts. `sketchy: false` gives the clean look.
+3. **Run deterministic preflight first.** Call `check_layout` (`profile: "general" | "flowchart" | "architecture"`,
+   `annotate: true`) to catch text overflow, WCAG contrast issues, shape overlaps, tight gaps, near-alignment, connectors
+   cutting through shapes, label collisions, crossings without hops, almost-bound endpoints, and container hygiene —
+   with exact pixel measurements and an optional highlighted PNG (`F1`/`F2` badges). Use independent judgment to
+   separate real bugs from intentional placement (e.g. a corner badge), then cherry-pick deterministic fixes with
+   `fix_layout` (`findings: ["F1", ...]`) or polish selections with `arrange` (`align_*`, `distribute_*`, `match_*`,
+   `fit_text`, `reroute`).
+4. **Inspect visually and refine.** Call `export_png` to review hierarchy, whitespace, and storytelling (isomorphism
+   test, 10-second test, abstraction level — see `references/layout-and-critique.md`). For a quick look at a big page,
    `max_width: 800` keeps the image small and `elements: "compact"` the element map; `include_image: false` with an
-   `out_path` saves the PNG and returns only its path, size and map.
-4. **Fix and look again.** `list_elements` gives the ids that `update_element`, `delete_element` and
-   `add_connector` take; `auto_layout` re-ranks a page. An arrow that cuts through a shape can be routed around it
-   with `waypoints` (canvas points it bends through, on `add_connector` or `update_element`); an elbow connector goes
-   round the shapes in its way by itself (`avoid`, on for new elbows), and `hops: true` puts
-   a small arc where it crosses an arrow beneath it. The diagram is done when the latest PNG reads cleanly, with
-   every label legible and every arrow's ends clear.
+   `out_path` saves the PNG and returns only its path, size and map. `list_elements` gives the ids that `update_element`,
+   `delete_element` and `add_connector` take. An arrow that cuts through a shape can be routed around it with `waypoints`
+   or `avoid: true` on an elbow connector, and `hops: true` puts a small arc where it crosses an arrow beneath it. The
+   diagram is done when `check_layout` is clean on real issues and the latest PNG reads cleanly at a glance.
 
 Loops, conditions and bulk edits (a grid of boxes, restyling everything labelled "TODO", a fan-out from one node)
 go in one `run_script` program rather than many tool calls; it runs as one undo step and nothing applies if it
 throws. `script_api` documents the `dottie` object it uses.
 
 For handwritten text, pass `font` to `build_diagram`, `import_mermaid`, `add_shape`, `add_connector` or
-`update_element` (with `font_size` for the size): Caveat (quick pen; it runs small, so give it 22 or more), Patrick Hand (neat print) or
+`update_element` (with `font_size`, `font_weight`, `italic`, `letter_spacing`, `text_align`, `rich_text`): Inter (clean modern sans), JetBrains Mono (clean monospace), Caveat (quick pen; it runs small, so give it 22 or more), Patrick Hand (neat print) or
 Architects Daughter (draftsman's caps). Those three travel with every export. Any other name is a font installed on
 the Mac, which exports name but don't carry, so prefer the bundled ones for anything shared.
 
@@ -60,9 +66,11 @@ More of the MCP tools, by purpose:
 
 | For | Tools |
 | --- | --- |
+| Layout, preflight critique, and auto-fix | `check_layout` (geometry/contrast audit + `annotate: true` highlight PNG), `fix_layout` (selective deterministic fixes), `arrange` (`align_*`, `distribute_*`, `match_*`, `fit_text`, `reroute`), `auto_layout` (`layered`, `tidy`, `grid`, `row`, `column`, `comparison`, `radial`; container-aware & scopeable) |
 | Pages, and drilling in from one to another | `list_pages`, `add_page`, `rename_page`, `drill_in` |
 | Containers and swimlanes | `add_container` (a titled box that holds shapes and moves them; `lanes` for a swimlane), `parent` on `add_shape` / `update_element` |
-| Theme and palette | `set_theme`; any color argument also takes a palette name (`accent`, `muted`, `danger`, `warning`, `success`, `info`, or the page's own), and shapes colored by name follow the palette when it changes |
+| Theme and palette | `set_theme` (including `studio` theme and `preset: "modern"\|"clean"\|"sketchy"`); any color argument also takes a palette name (`accent`, `muted`, `danger`, `warning`, `success`, `info`, or the page's own), and shapes colored by name follow the palette when it changes |
+| Modern styling | `corner_radius` (rounded rectangles & rounded elbow bends), `font_weight` (`regular`\|`medium`\|`semibold`\|`bold`), `italic`, `letter_spacing` (-4 to 24pt tracking), `text_align` (`left`\|`center`\|`right`), `shadow` (`subtle`\|`card`\|`lifted`), `rich_text: true` (`**bold**`, `*italic*`, `[text](color)`), and `mid_head` / `mid_head_position` (directional chevrons along connectors) |
 | Stencils (flowchart symbols, icons, imported SVG sets) and pictures | `list_stencils`, `add_stencil`, `add_image` |
 | Symbols, defined once and placed many times | `make_symbol`, `place_symbol` |
 | Extension shapes and commands | `list_extensions`, `add_shape` with `extension`, `run_command` |
@@ -167,6 +175,9 @@ dottie render diagram.dottie -o diagram.png        # or .svg .pdf .gif .apng .mp
 dottie render diagram.dottie --clean -p "Page 2"   # a precise look; a page by name or number
 dottie render flow.mmd -o flow.svg                 # a Mermaid flowchart, laid out and drawn
 dottie inspect diagram.dottie                      # every element's resolved frame and connector route, as JSON
+dottie check diagram.dottie --annotate review.png  # preflight layout & contrast critique with highlighted PNG
+dottie check diagram.dottie --fix                  # apply safe deterministic layout fixes in place
+dottie layout diagram.dottie --mode tidy           # minimal-displacement tidy (or layered|grid|row|column|comparison|radial)
 dottie render diagram.dottie --state down -o down.png   # the page with variable down true
 dottie render diagram.dottie --all-pages -o site.html  # every page, linked, Back goes back
 dottie render diagram.dottie --split -o site/        # a web page per page: site/index.html, site/details.html

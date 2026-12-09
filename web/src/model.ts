@@ -9,6 +9,9 @@ import { resolvingPalette } from "./theme.ts";
 export interface RGBA { r: number; g: number; b: number; a: number }
 export type FillStyle = "solid" | "hachure" | "crossHatch" | "grid";
 export type DashStyle = "solid" | "dashed" | "dotted";
+export type FontWeight = "regular" | "medium" | "semibold" | "bold";
+export type ShadowStyle = "none" | "subtle" | "card" | "lifted";
+export type TextAlign = "left" | "center" | "right";
 export type ElementKind = "rectangle" | "ellipse" | "diamond" | "text" | "connector" | "freehand" | "path" | "note" | "image" | "symbol";
 export type SymbolPlayback = "loop" | "once" | "still" | "click";
 export type Port = "top" | "right" | "bottom" | "left";
@@ -35,6 +38,20 @@ export interface Style {
   textColor: RGBA | null;
   /** Which colors are palette colors, by name (ADR 0005); set from the page's palette when it is read. */
   named?: ColorNames | null;
+  /** Corner radius in points for rectangles (and elbow connector bends); null or 0 is sharp corners. */
+  cornerRadius?: number | null;
+  /** Weight of text and labels; null is regular. */
+  fontWeight?: FontWeight | null;
+  /** Whether text and labels are italic; null is false. */
+  italic?: boolean | null;
+  /** Soft elevation shadow for shapes; null is none. */
+  shadow?: ShadowStyle | null;
+  /** When true, text and labels parse lightweight inline formatting (**bold**, *italic*, [text](color)). */
+  richText?: boolean | null;
+  /** Extra tracking between characters in points; null or 0 is normal. */
+  letterSpacing?: number | null;
+  /** Horizontal alignment for text boxes and shape labels; null is left for text boxes and center for labels. */
+  textAlign?: TextAlign | null;
 }
 
 /** What a click gives a variable (ClickValue): a value, or an expression over the state before the click. */
@@ -58,6 +75,10 @@ export interface ConnectorData {
   routing: Routing;
   startHead: Arrowhead;
   endHead: Arrowhead;
+  /** Optional arrowhead drawn along the connector body; null is none. */
+  midHead?: Arrowhead | null;
+  /** Where along the connector's arc length (0...1) midHead sits; null is 0.5. */
+  midHeadPosition?: number | null;
   /** Bends on the canvas the line passes through, start to end. */
   waypoints: StrokePoint[] | null;
   /** Hops where the line crosses a connector drawn beneath it. */
@@ -347,7 +368,7 @@ export const KNOWN_FIELDS: Record<string, readonly string[]> = {
   symbol: ["id", "name", "width", "height", "layers", "elements", "timeline", "button", "params"],
   layer: ["id", "name", "visible", "locked"],
   rgba: ["r", "g", "b", "a"],
-  style: ["stroke", "fill", "fillStyle", "strokeWidth", "dash", "roughness", "bowing", "fontSize", "font", "gridSize", "opacity", "dashOffset", "textColor", "named"],
+  style: ["stroke", "fill", "fillStyle", "strokeWidth", "dash", "roughness", "bowing", "fontSize", "font", "gridSize", "opacity", "dashOffset", "textColor", "named", "cornerRadius", "fontWeight", "italic", "shadow", "richText", "letterSpacing", "textAlign"],
   colorNames: ["fill", "stroke", "textColor"],
   customTheme: ["name", "background", "ink", "palette", "base"],
   paletteColor: ["name", "color"],
@@ -366,7 +387,7 @@ export const KNOWN_FIELDS: Record<string, readonly string[]> = {
   extensionRef: ["id", "shape", "version", "params"],
   normalizedPoint: ["x", "y"],
   normalizedRect: ["x", "y", "width", "height"],
-  connector: ["start", "end", "routing", "startHead", "endHead", "waypoints", "hops", "avoid", "cost"],
+  connector: ["start", "end", "routing", "startHead", "endHead", "midHead", "midHeadPosition", "waypoints", "hops", "avoid", "cost"],
   waypoint: ["x", "y"],
   timeline: ["fps", "duration", "boil", "settle", "poster", "tracks", "camera", "markers"],
   track: ["element", "keys", "boil", "follow", "repeats", "march"],
@@ -471,6 +492,13 @@ class Reader {
       dashOffset: num(s.dashOffset) ?? null,
       textColor: rgba(s.textColor) ?? null,
       named: this.colorNames(s.named),
+      cornerRadius: (() => { const r = num(s.cornerRadius); return r !== undefined && r > 0 ? r : null; })(),
+      fontWeight: (() => { const w = str(s.fontWeight); return w === "medium" || w === "semibold" || w === "bold" ? w : null; })(),
+      italic: s.italic === true ? true : null,
+      shadow: (() => { const sh = str(s.shadow); return sh === "subtle" || sh === "card" || sh === "lifted" ? sh : null; })(),
+      richText: s.richText === true ? true : null,
+      letterSpacing: (() => { const ls = num(s.letterSpacing); return ls !== undefined && Math.abs(ls) > 1e-9 ? Math.min(Math.max(ls, -4), 24) : null; })(),
+      textAlign: (() => { const ta = str(s.textAlign); return ta === "left" || ta === "center" || ta === "right" ? ta : null; })(),
     };
   }
 
@@ -527,6 +555,8 @@ class Reader {
       routing: routing && ["straight", "curved", "elbow"].includes(routing) ? (routing as Routing) : "straight",
       startHead: head(v.startHead, "none"),
       endHead: head(v.endHead, "arrow"),
+      midHead: (() => { const m = head(v.midHead, "none"); return m === "none" ? null : m; })(),
+      midHeadPosition: (() => { const p = num(v.midHeadPosition); return p !== undefined ? Math.min(Math.max(p, 0.05), 0.95) : null; })(),
       waypoints: Array.isArray(v.waypoints)
         ? v.waypoints.filter(isObj).map((w) => { this.fields(w, "waypoint"); return { x: num(w.x) ?? 0, y: num(w.y) ?? 0 }; })
         : null,

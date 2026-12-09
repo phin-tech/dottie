@@ -111,14 +111,40 @@ public enum DiagramOps {
         public var cost: Double?
         /// A shape's or connector's label color; `.some(nil)` goes back to following the stroke.
         public var textColor: RGBA??
+        /// Corner radius in points for rectangles and elbow connector bends; 0 clears it.
+        public var cornerRadius: Double?
+        /// Weight of text and labels; `.regular` clears it.
+        public var fontWeight: FontWeight?
+        /// Whether text and labels are italic.
+        public var italic: Bool?
+        /// Soft elevation shadow for shapes; `.none` clears it.
+        public var shadow: ShadowStyle?
+        /// Whether text and labels parse inline rich formatting (`**bold**`, `*italic*`, `[text](color)`).
+        public var richText: Bool?
+        /// Extra tracking between characters in points (-4...24); 0 clears it.
+        public var letterSpacing: Double?
+        /// Horizontal alignment for text boxes and shape labels.
+        public var textAlign: TextAlign?
+        /// Optional arrowhead drawn along a connector's body; `.none` clears it.
+        public var midHead: Arrowhead?
+        /// Arc-length fraction (0.05...0.95) where `midHead` sits.
+        public var midHeadPosition: Double?
         public init(fillStyle: FillStyle? = nil, dash: DashStyle? = nil, strokeWidth: Double? = nil, bowing: Double? = nil,
                     startHead: Arrowhead? = nil, endHead: Arrowhead? = nil, rotation: Double? = nil, gridSize: Double? = nil,
                     font: String? = nil, fontSize: Double? = nil, waypoints: [CGPoint]? = nil, hops: Bool? = nil,
-                    textColor: RGBA?? = nil, cost: Double? = nil, avoid: Bool? = nil) {
+                    textColor: RGBA?? = nil, cost: Double? = nil, avoid: Bool? = nil,
+                    cornerRadius: Double? = nil, fontWeight: FontWeight? = nil, italic: Bool? = nil,
+                    shadow: ShadowStyle? = nil, richText: Bool? = nil,
+                    letterSpacing: Double? = nil, textAlign: TextAlign? = nil,
+                    midHead: Arrowhead? = nil, midHeadPosition: Double? = nil) {
             self.fillStyle = fillStyle; self.dash = dash; self.strokeWidth = strokeWidth; self.bowing = bowing
             self.startHead = startHead; self.endHead = endHead; self.rotation = rotation; self.gridSize = gridSize
             self.font = font; self.fontSize = fontSize; self.waypoints = waypoints; self.hops = hops
             self.textColor = textColor; self.cost = cost; self.avoid = avoid
+            self.cornerRadius = cornerRadius; self.fontWeight = fontWeight; self.italic = italic
+            self.shadow = shadow; self.richText = richText
+            self.letterSpacing = letterSpacing; self.textAlign = textAlign
+            self.midHead = midHead; self.midHeadPosition = midHeadPosition
         }
 
         /// Sets the font and text size, the part of the look a shape's default size depends on.
@@ -139,9 +165,18 @@ public enum DiagramOps {
             if let bowing { e.style.bowing = max(0, bowing) }
             if let gridSize { e.style.gridSize = min(max(gridSize, 8), 400) }
             if let textColor, e.kind != .text, e.kind != .note { e.style.textColor = textColor }
+            if let cornerRadius, cornerRadius.isFinite { e.style.cornerRadius = cornerRadius > 0 ? min(cornerRadius, 200) : nil }
+            if let fontWeight { e.style.fontWeight = fontWeight == .regular ? nil : fontWeight }
+            if let italic { e.style.italic = italic ? true : nil }
+            if let shadow { e.style.shadow = shadow == .none ? nil : shadow }
+            if let richText { e.style.richText = richText ? true : nil }
+            if let letterSpacing, letterSpacing.isFinite { e.style.letterSpacing = abs(letterSpacing) > 1e-9 ? min(max(letterSpacing, -4), 24) : nil }
+            if let textAlign { e.style.textAlign = textAlign }
             if e.kind == .connector {
                 if let startHead { e.connector?.startHead = startHead }
                 if let endHead { e.connector?.endHead = endHead }
+                if let midHead { e.connector?.midHead = midHead == .none ? nil : midHead }
+                if let midHeadPosition, midHeadPosition.isFinite { e.connector?.midHeadPosition = min(max(midHeadPosition, 0.05), 0.95) }
                 if let waypoints { e.connector?.waypoints = waypoints.isEmpty ? nil : waypoints.map(Waypoint.init) }
                 if let hops { e.connector?.hops = hops ? true : nil }
                 if let avoid { e.connector?.avoid = avoid ? true : nil }
@@ -508,10 +543,81 @@ public enum DiagramOps {
         return Renderer.labelSize(for: probe)
     }
 
-    /// Re-lays out every shape using the existing connectors as edges. Their bends and ports were placed for the old
-    /// layout, so they go: a connector between two shapes is pinned along the new flow and runs through its lane, as
-    /// `build` lays one out. An end on an extension shape's numbered connection point keeps it.
-    public static func autoLayout(_ doc: inout DottieDocument, direction: LayoutDirection = .topToBottom) {
+    public enum LayoutMode: String, CaseIterable, Codable, Sendable {
+        case layered
+        case tidy
+        case grid
+        case row
+        case column
+        case comparison
+        case radial
+    }
+
+    public enum ArrangeOp: String, CaseIterable, Codable, Sendable {
+        case alignLeft = "align_left"
+        case alignCenterX = "align_center_x"
+        case alignRight = "align_right"
+        case alignTop = "align_top"
+        case alignCenterY = "align_center_y"
+        case alignBottom = "align_bottom"
+        case distributeHorizontal = "distribute_horizontal"
+        case distributeVertical = "distribute_vertical"
+        case matchWidth = "match_width"
+        case matchHeight = "match_height"
+        case matchSize = "match_size"
+        case fitText = "fit_text"
+        case reroute
+    }
+
+    /// Re-lays out shapes on `doc` (all shapes, a subset `ids`, or the children of `containerID`) using `mode`.
+    ///
+    /// - `layered`: Sugiyama-lite ranked layout along existing connectors; container-aware when laying out the whole page.
+    /// - `tidy`: minimal-displacement overlap/spacing relaxation + near-alignment snap that preserves manual structure.
+    /// - `grid`, `row`, `column`: uniform alignment and spacing for non-graph collections.
+    /// - `comparison`: balanced 2-column A vs B layout.
+    /// - `radial`: hub-and-spoke layout placing the highest-degree (or first) shape at the center.
+    public static func autoLayout(_ doc: inout DottieDocument, direction: LayoutDirection = .topToBottom,
+                                  mode: LayoutMode = .layered, rankGap: Double = 90, nodeGap: Double = 50,
+                                  ids: [UUID]? = nil, containerID: UUID? = nil, columns: Int? = nil,
+                                  fitText: Bool = false) {
+        let scopeSet: Set<UUID>? = {
+            if let ids, !ids.isEmpty { return Set(ids) }
+            if let cid = containerID { return Set(doc.children(of: cid).map(\.id)) }
+            return nil
+        }()
+        if fitText {
+            LayoutCritique.fitText(&doc, ids: scopeSet)
+        }
+
+        switch mode {
+        case .layered:
+            if let scope = scopeSet {
+                layoutLayeredSubset(&doc, scope: scope, direction: direction, rankGap: rankGap, nodeGap: nodeGap)
+            } else if doc.elements.contains(where: \.isContainer) {
+                layoutLayeredWithContainers(&doc, direction: direction, rankGap: rankGap, nodeGap: nodeGap)
+            } else {
+                layoutLayeredFlat(&doc, direction: direction, rankGap: rankGap, nodeGap: nodeGap)
+            }
+        case .tidy:
+            LayoutCritique.fix(&doc, fixes: [.reconcileContainers, .rebind, .snapAlign, .deoverlap, .increaseSpacing, .avoidObstacles, .enableHops])
+        case .grid:
+            layoutGrid(&doc, scope: scopeSet, columns: columns, colGap: nodeGap, rowGap: rankGap)
+        case .row:
+            layoutLine(&doc, scope: scopeSet, horizontal: true, gap: nodeGap)
+        case .column:
+            layoutLine(&doc, scope: scopeSet, horizontal: false, gap: rankGap)
+        case .comparison:
+            layoutGrid(&doc, scope: scopeSet, columns: 2, colGap: max(nodeGap, 60), rowGap: max(rankGap * 0.5, 32))
+        case .radial:
+            layoutRadial(&doc, scope: scopeSet, gap: max(nodeGap, 60))
+        }
+
+        if doc.elements.contains(where: \.isContainer) {
+            doc = doc.reconcilingContainers(from: nil)
+        }
+    }
+
+    private static func layoutLayeredFlat(_ doc: inout DottieDocument, direction: LayoutDirection, rankGap: Double, nodeGap: Double) {
         let connectors = doc.elements.indices.filter {
             doc.elements[$0].connector?.start.elementID != nil && doc.elements[$0].connector?.end.elementID != nil
         }
@@ -520,7 +626,7 @@ public enum DiagramOps {
             return Layout.Edge(from: e.connector!.start.elementID!, to: e.connector!.end.elementID!,
                                label: (e.text ?? "").isEmpty ? nil : Renderer.labelSize(for: e))
         }
-        let lanes = Layout.layered(&doc, edges: laid, direction: direction)
+        let lanes = Layout.layered(&doc, edges: laid, direction: direction, rankGap: rankGap, nodeGap: nodeGap)
         for i in doc.elements.indices where doc.elements[i].connector?.waypoints != nil { doc.elements[i].connector?.waypoints = nil }
         let pairs = Set(laid.map { [$0.from, $0.to] })
         for (k, i) in connectors.enumerated() {
@@ -531,6 +637,342 @@ public enum DiagramOps {
             c.waypoints = r.2.isEmpty ? nil : r.2.map { Waypoint($0) }
             doc.elements[i].connector = c
         }
+    }
+
+    private static func layoutLayeredSubset(_ doc: inout DottieDocument, scope: Set<UUID>, direction: LayoutDirection,
+                                            rankGap: Double, nodeGap: Double) {
+        let indices = doc.elements.indices.filter { scope.contains(doc.elements[$0].id) && doc.elements[$0].kind != .connector }
+        guard !indices.isEmpty else { return }
+        let origin = indices.dropFirst().reduce(doc.elements[indices[0]].frame) { $0.union(doc.elements[$1].frame) }.origin
+        var sub = DottieDocument(name: doc.name, layers: doc.layers, elements: indices.map { doc.elements[$0] })
+        let internalConnectors = doc.elements.indices.filter {
+            guard let c = doc.elements[$0].connector,
+                  let a = c.start.elementID, let b = c.end.elementID else { return false }
+            return scope.contains(a) && scope.contains(b)
+        }
+        let edges = internalConnectors.map { i -> Layout.Edge in
+            let e = doc.elements[i]
+            return Layout.Edge(from: e.connector!.start.elementID!, to: e.connector!.end.elementID!,
+                               label: (e.text ?? "").isEmpty ? nil : Renderer.labelSize(for: e))
+        }
+        let lanes = Layout.layered(&sub, edges: edges, direction: direction, rankGap: rankGap, nodeGap: nodeGap)
+        let newBounds = sub.elements.dropFirst().reduce(sub.elements[0].frame) { $0.union($1.frame) }
+        let dx = origin.x - newBounds.minX, dy = origin.y - newBounds.minY
+        var placed: [UUID: CGRect] = [:]
+        for e in sub.elements { placed[e.id] = e.frame.offsetBy(dx: dx, dy: dy) }
+        for i in indices {
+            if let f = placed[doc.elements[i].id] { doc.elements[i].frame = f }
+        }
+        let pairs = Set(edges.map { [$0.from, $0.to] })
+        for (k, i) in internalConnectors.enumerated() {
+            guard let lane = lanes[k], var c = doc.elements[i].connector else { continue }
+            let r = Layout.route(lane, routing: c.routing, direction: direction, twin: pairs.contains([edges[k].to, edges[k].from]))
+            if c.start.portIndex == nil { c.start.port = r.0 }
+            if c.end.portIndex == nil { c.end.port = r.1 }
+            c.waypoints = r.2.isEmpty ? nil : r.2.map { Waypoint(CGPoint(x: $0.x + dx, y: $0.y + dy)) }
+            doc.elements[i].connector = c
+        }
+    }
+
+    private static func layoutLayeredWithContainers(_ doc: inout DottieDocument, direction: LayoutDirection,
+                                                    rankGap: Double, nodeGap: Double) {
+        // Depth of each container (deepest first so inner containers fit before outer ones).
+        let byID = doc.elementIndex
+        func depth(_ id: UUID) -> Int {
+            var d = 0, cur = byID[id]?.containerID
+            while let p = cur { d += 1; cur = byID[p]?.containerID }
+            return d
+        }
+        let containers = doc.elements.filter(\.isContainer).sorted { depth($0.id) > depth($1.id) }
+        for c in containers {
+            let childIDs = Set(doc.children(of: c.id).map(\.id))
+            guard !childIDs.isEmpty else { continue }
+            layoutLayeredSubset(&doc, scope: childIDs, direction: direction, rankGap: rankGap, nodeGap: nodeGap)
+            doc = doc.reconcilingContainers(from: nil)
+        }
+        // Now lay out top-level elements (containers + unparented shapes), translating descendants when a container moves.
+        let topIDs = Set(doc.elements.filter { $0.containerID == nil && $0.kind != .connector }.map(\.id))
+        guard topIDs.count >= 2 else { return }
+        let oldFrames = Dictionary(uniqueKeysWithValues: doc.elements.filter { topIDs.contains($0.id) }.map { ($0.id, $0.frame) })
+        // Map any descendant ID up to its top-level ancestor for cross-container edges.
+        let freshIndex = doc.elementIndex
+        func topAncestor(_ id: UUID) -> UUID? {
+            var cur = id
+            while let p = freshIndex[cur]?.containerID { cur = p }
+            return topIDs.contains(cur) ? cur : nil
+        }
+        var sub = DottieDocument(name: doc.name, layers: doc.layers,
+                                 elements: doc.elements.filter { topIDs.contains($0.id) })
+        var edges: [Layout.Edge] = []
+        for e in doc.elements where e.kind == .connector {
+            guard let a = e.connector?.start.elementID.flatMap(topAncestor),
+                  let b = e.connector?.end.elementID.flatMap(topAncestor), a != b else { continue }
+            edges.append(Layout.Edge(from: a, to: b, label: (e.text ?? "").isEmpty ? nil : Renderer.labelSize(for: e)))
+        }
+        Layout.layered(&sub, edges: edges, direction: direction, rankGap: rankGap, nodeGap: nodeGap)
+        for moved in sub.elements {
+            guard let old = oldFrames[moved.id] else { continue }
+            let dx = moved.frame.minX - old.minX, dy = moved.frame.minY - old.minY
+            guard abs(dx) > 0.01 || abs(dy) > 0.01 else { continue }
+            let desc = doc.descendants(of: moved.id)
+            for i in doc.elements.indices {
+                if doc.elements[i].id == moved.id || desc.contains(doc.elements[i].id) {
+                    doc.elements[i].x += dx
+                    doc.elements[i].y += dy
+                }
+            }
+        }
+        // Reroute cross-container connectors cleanly after containers moved.
+        rerouteConnectors(&doc, scope: nil)
+    }
+
+    private static func targetShapeIndices(in doc: DottieDocument, scope: Set<UUID>?) -> [Int] {
+        doc.elements.indices.filter { i in
+            let e = doc.elements[i]
+            guard e.kind != .connector && e.kind != .freehand else { return false }
+            if let scope { return scope.contains(e.id) }
+            return e.containerID == nil
+        }
+    }
+
+    private static func layoutGrid(_ doc: inout DottieDocument, scope: Set<UUID>?, columns: Int?, colGap: Double, rowGap: Double) {
+        let indices = targetShapeIndices(in: doc, scope: scope)
+        guard !indices.isEmpty else { return }
+        let origin = indices.dropFirst().reduce(doc.elements[indices[0]].frame) { $0.union(doc.elements[$1].frame) }.origin
+        let cols = max(1, columns ?? Int(ceil(sqrt(Double(indices.count)))))
+        let rows = (indices.count + cols - 1) / cols
+        var colW = [Double](repeating: 0, count: cols)
+        var rowH = [Double](repeating: 0, count: rows)
+        for (k, i) in indices.enumerated() {
+            let r = k / cols, c = k % cols
+            colW[c] = max(colW[c], doc.elements[i].width)
+            rowH[r] = max(rowH[r], doc.elements[i].height)
+        }
+        var colX = [Double](repeating: origin.x, count: cols)
+        for c in 1..<cols { colX[c] = colX[c - 1] + colW[c - 1] + colGap }
+        var rowY = [Double](repeating: origin.y, count: rows)
+        for r in 1..<rows { rowY[r] = rowY[r - 1] + rowH[r - 1] + rowGap }
+        for (k, i) in indices.enumerated() {
+            let r = k / cols, c = k % cols
+            let dx = (colX[c] + (colW[c] - doc.elements[i].width) / 2).rounded() - doc.elements[i].x
+            let dy = (rowY[r] + (rowH[r] - doc.elements[i].height) / 2).rounded() - doc.elements[i].y
+            moveWithDescendants(&doc, rootIndex: i, dx: dx, dy: dy)
+        }
+    }
+
+    private static func layoutLine(_ doc: inout DottieDocument, scope: Set<UUID>?, horizontal: Bool, gap: Double) {
+        let indices = targetShapeIndices(in: doc, scope: scope)
+        guard indices.count >= 2 else { return }
+        let sorted = indices.sorted { horizontal ? doc.elements[$0].frame.minX < doc.elements[$1].frame.minX : doc.elements[$0].frame.minY < doc.elements[$1].frame.minY }
+        let anchorCross = horizontal
+            ? (sorted.map { doc.elements[$0].frame.midY }.reduce(0, +) / Double(sorted.count)).rounded()
+            : (sorted.map { doc.elements[$0].frame.midX }.reduce(0, +) / Double(sorted.count)).rounded()
+        var cursor = horizontal ? doc.elements[sorted[0]].frame.minX : doc.elements[sorted[0]].frame.minY
+        for i in sorted {
+            let e = doc.elements[i]
+            let newX = horizontal ? cursor : (anchorCross - e.width / 2).rounded()
+            let newY = horizontal ? (anchorCross - e.height / 2).rounded() : cursor
+            moveWithDescendants(&doc, rootIndex: i, dx: newX - e.x, dy: newY - e.y)
+            cursor += (horizontal ? e.width : e.height) + gap
+        }
+    }
+
+    private static func layoutRadial(_ doc: inout DottieDocument, scope: Set<UUID>?, gap: Double) {
+        let indices = targetShapeIndices(in: doc, scope: scope)
+        guard indices.count >= 2 else { return }
+        // Pick highest-degree node in scope as hub (ties go to first element).
+        let idSet = Set(indices.map { doc.elements[$0].id })
+        var degree: [UUID: Int] = [:]
+        for e in doc.elements where e.kind == .connector {
+            if let a = e.connector?.start.elementID, idSet.contains(a) { degree[a, default: 0] += 1 }
+            if let b = e.connector?.end.elementID, idSet.contains(b) { degree[b, default: 0] += 1 }
+        }
+        let hubIdx = indices.max { (degree[doc.elements[$0].id] ?? 0) < (degree[doc.elements[$1].id] ?? 0) } ?? indices[0]
+        let satellites = indices.filter { $0 != hubIdx }
+        let hub = doc.elements[hubIdx]
+        let cx = hub.frame.midX, cy = hub.frame.midY
+        let maxSatDim = satellites.map { hypot(doc.elements[$0].width, doc.elements[$0].height) / 2 }.max() ?? 60
+        let hubRad = hypot(hub.width, hub.height) / 2
+        let minCircumference = Double(satellites.count) * (maxSatDim * 2 + gap * 0.6)
+        let radius = max(hubRad + maxSatDim + gap, minCircumference / (2 * .pi))
+        for (k, i) in satellites.enumerated() {
+            let angle = -Double.pi / 2 + 2 * Double.pi * Double(k) / Double(satellites.count)
+            let targetX = (cx + radius * cos(angle) - doc.elements[i].width / 2).rounded()
+            let targetY = (cy + radius * sin(angle) - doc.elements[i].height / 2).rounded()
+            moveWithDescendants(&doc, rootIndex: i, dx: targetX - doc.elements[i].x, dy: targetY - doc.elements[i].y)
+        }
+        rerouteConnectors(&doc, scope: idSet)
+    }
+
+    private static func moveWithDescendants(_ doc: inout DottieDocument, rootIndex: Int, dx: Double, dy: Double) {
+        guard abs(dx) > 0.01 || abs(dy) > 0.01 else { return }
+        let rootID = doc.elements[rootIndex].id
+        let desc = doc.elements[rootIndex].isContainer ? doc.descendants(of: rootID) : []
+        doc.elements[rootIndex].x += dx
+        doc.elements[rootIndex].y += dy
+        if !desc.isEmpty {
+            for i in doc.elements.indices where desc.contains(doc.elements[i].id) {
+                doc.elements[i].x += dx
+                doc.elements[i].y += dy
+            }
+        }
+    }
+
+    /// Surgical layout polish on `ids` (align, distribute, match size, fit text, or reroute connectors).
+    /// Returns the IDs of elements that changed.
+    @discardableResult
+    public static func arrange(_ doc: inout DottieDocument, op: ArrangeOp, ids: [UUID], gap: Double? = nil) throws -> [UUID] {
+        let idSet = Set(ids)
+        if op == .fitText {
+            let changed = LayoutCritique.fitText(&doc, ids: idSet.isEmpty ? nil : idSet)
+            if !changed.isEmpty && doc.elements.contains(where: \.isContainer) {
+                doc = doc.reconcilingContainers(from: nil)
+            }
+            return changed
+        }
+        if op == .reroute {
+            return rerouteConnectors(&doc, scope: idSet.isEmpty ? nil : idSet)
+        }
+
+        let indices = doc.elements.indices.filter { idSet.contains(doc.elements[$0].id) && doc.elements[$0].kind != .connector }
+        guard indices.count >= 2 else {
+            throw OpsError.invalid("'\(op.rawValue)' needs at least 2 shape ids")
+        }
+        var changed: [UUID] = []
+        let frames = indices.map { doc.elements[$0].frame }
+
+        switch op {
+        case .alignLeft:
+            let target = frames.map(\.minX).min()!
+            for i in indices where abs(doc.elements[i].x - target) > 0.1 {
+                moveWithDescendants(&doc, rootIndex: i, dx: target - doc.elements[i].x, dy: 0)
+                changed.append(doc.elements[i].id)
+            }
+        case .alignRight:
+            let target = frames.map(\.maxX).max()!
+            for i in indices where abs(doc.elements[i].frame.maxX - target) > 0.1 {
+                moveWithDescendants(&doc, rootIndex: i, dx: target - doc.elements[i].frame.maxX, dy: 0)
+                changed.append(doc.elements[i].id)
+            }
+        case .alignCenterX:
+            let target = (frames.map(\.midX).reduce(0, +) / Double(frames.count)).rounded()
+            for i in indices where abs(doc.elements[i].frame.midX - target) > 0.1 {
+                moveWithDescendants(&doc, rootIndex: i, dx: target - doc.elements[i].frame.midX, dy: 0)
+                changed.append(doc.elements[i].id)
+            }
+        case .alignTop:
+            let target = frames.map(\.minY).min()!
+            for i in indices where abs(doc.elements[i].y - target) > 0.1 {
+                moveWithDescendants(&doc, rootIndex: i, dx: 0, dy: target - doc.elements[i].y)
+                changed.append(doc.elements[i].id)
+            }
+        case .alignBottom:
+            let target = frames.map(\.maxY).max()!
+            for i in indices where abs(doc.elements[i].frame.maxY - target) > 0.1 {
+                moveWithDescendants(&doc, rootIndex: i, dx: 0, dy: target - doc.elements[i].frame.maxY)
+                changed.append(doc.elements[i].id)
+            }
+        case .alignCenterY:
+            let target = (frames.map(\.midY).reduce(0, +) / Double(frames.count)).rounded()
+            for i in indices where abs(doc.elements[i].frame.midY - target) > 0.1 {
+                moveWithDescendants(&doc, rootIndex: i, dx: 0, dy: target - doc.elements[i].frame.midY)
+                changed.append(doc.elements[i].id)
+            }
+        case .distributeHorizontal:
+            let sorted = indices.sorted { doc.elements[$0].frame.minX < doc.elements[$1].frame.minX }
+            let step: Double
+            if let gap {
+                step = gap
+            } else {
+                guard sorted.count >= 3 else { throw OpsError.invalid("distribute_horizontal without 'gap' needs at least 3 shapes") }
+                let span = doc.elements[sorted.last!].frame.maxX - doc.elements[sorted.first!].frame.minX
+                let totalW = sorted.map { doc.elements[$0].width }.reduce(0, +)
+                step = (span - totalW) / Double(sorted.count - 1)
+            }
+            var cursor = doc.elements[sorted[0]].frame.minX
+            for i in sorted {
+                let dx = cursor.rounded() - doc.elements[i].x
+                if abs(dx) > 0.1 {
+                    moveWithDescendants(&doc, rootIndex: i, dx: dx, dy: 0)
+                    changed.append(doc.elements[i].id)
+                }
+                cursor += doc.elements[i].width + step
+            }
+        case .distributeVertical:
+            let sorted = indices.sorted { doc.elements[$0].frame.minY < doc.elements[$1].frame.minY }
+            let step: Double
+            if let gap {
+                step = gap
+            } else {
+                guard sorted.count >= 3 else { throw OpsError.invalid("distribute_vertical without 'gap' needs at least 3 shapes") }
+                let span = doc.elements[sorted.last!].frame.maxY - doc.elements[sorted.first!].frame.minY
+                let totalH = sorted.map { doc.elements[$0].height }.reduce(0, +)
+                step = (span - totalH) / Double(sorted.count - 1)
+            }
+            var cursor = doc.elements[sorted[0]].frame.minY
+            for i in sorted {
+                let dy = cursor.rounded() - doc.elements[i].y
+                if abs(dy) > 0.1 {
+                    moveWithDescendants(&doc, rootIndex: i, dx: 0, dy: dy)
+                    changed.append(doc.elements[i].id)
+                }
+                cursor += doc.elements[i].height + step
+            }
+        case .matchWidth:
+            let target = frames.map(\.width).max()!
+            for i in indices where abs(doc.elements[i].width - target) > 0.1 {
+                let cx = doc.elements[i].frame.midX
+                doc.elements[i].width = target
+                doc.elements[i].x = (cx - target / 2).rounded()
+                changed.append(doc.elements[i].id)
+            }
+        case .matchHeight:
+            let target = frames.map(\.height).max()!
+            for i in indices where abs(doc.elements[i].height - target) > 0.1 {
+                let cy = doc.elements[i].frame.midY
+                doc.elements[i].height = target
+                doc.elements[i].y = (cy - target / 2).rounded()
+                changed.append(doc.elements[i].id)
+            }
+        case .matchSize:
+            let w = frames.map(\.width).max()!, h = frames.map(\.height).max()!
+            for i in indices where abs(doc.elements[i].width - w) > 0.1 || abs(doc.elements[i].height - h) > 0.1 {
+                let cx = doc.elements[i].frame.midX, cy = doc.elements[i].frame.midY
+                doc.elements[i].width = w; doc.elements[i].height = h
+                doc.elements[i].x = (cx - w / 2).rounded(); doc.elements[i].y = (cy - h / 2).rounded()
+                changed.append(doc.elements[i].id)
+            }
+        case .fitText, .reroute:
+            break
+        }
+        if !changed.isEmpty && doc.elements.contains(where: \.isContainer) {
+            doc = doc.reconcilingContainers(from: nil)
+        }
+        return changed
+    }
+
+    /// Re-picks optimal facing ports and enables obstacle avoidance on connectors touching `scope` (or all connectors).
+    @discardableResult
+    private static func rerouteConnectors(_ doc: inout DottieDocument, scope: Set<UUID>?) -> [UUID] {
+        let index = doc.elementIndex
+        var changed: [UUID] = []
+        for i in doc.elements.indices {
+            guard doc.elements[i].kind == .connector, var c = doc.elements[i].connector else { continue }
+            guard let aID = c.start.elementID, let bID = c.end.elementID,
+                  let a = index[aID], let b = index[bID] else { continue }
+            if let scope, !scope.contains(doc.elements[i].id) && !scope.contains(aID) && !scope.contains(bID) { continue }
+            let dx = b.frame.midX - a.frame.midX, dy = b.frame.midY - a.frame.midY
+            let (pStart, pEnd): (Port, Port) = abs(dx) >= abs(dy)
+                ? (dx >= 0 ? (.right, .left) : (.left, .right))
+                : (dy >= 0 ? (.bottom, .top) : (.top, .bottom))
+            if c.start.portIndex == nil { c.start.port = pStart }
+            if c.end.portIndex == nil { c.end.port = pEnd }
+            if c.routing == .elbow { c.avoid = true }
+            c.waypoints = nil
+            doc.elements[i].connector = c
+            changed.append(doc.elements[i].id)
+        }
+        return changed
     }
 
     // MARK: Inspection

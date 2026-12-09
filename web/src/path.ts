@@ -39,6 +39,25 @@ export class Path {
     ]).close();
   }
 
+  /** Exact rounded rectangle matching Renderer.roundedRectPath. */
+  static roundedRect(r: Rect, radius: number): Path {
+    const cr = Math.min(radius, Math.min(r.width, r.height) / 2);
+    if (!(cr > 0)) return Path.rect(r);
+    const k = cr * 0.5522847498;
+    const x0 = r.x, y0 = r.y, x1 = r.x + r.width, y1 = r.y + r.height;
+    return new Path()
+      .moveTo({ x: x0 + cr, y: y0 })
+      .lineTo({ x: x1 - cr, y: y0 })
+      .curveTo({ x: x1, y: y0 + cr }, { x: x1 - cr + k, y: y0 }, { x: x1, y: y0 + cr - k })
+      .lineTo({ x: x1, y: y1 - cr })
+      .curveTo({ x: x1 - cr, y: y1 }, { x: x1, y: y1 - cr + k }, { x: x1 - cr + k, y: y1 })
+      .lineTo({ x: x0 + cr, y: y1 })
+      .curveTo({ x: x0, y: y1 - cr }, { x: x0 + cr - k, y: y1 }, { x: x0, y: y1 - cr + k })
+      .lineTo({ x: x0, y: y0 + cr })
+      .curveTo({ x: x0 + cr, y: y0 }, { x: x0, y: y0 + cr - k }, { x: x0 + cr - k, y: y0 })
+      .close();
+  }
+
   /** CGPath(ellipseIn:): four cubics clockwise (on screen) from the right-hand point. */
   addEllipse(r: Rect): this {
     const cx = r.x + r.width / 2, cy = r.y + r.height / 2, rx = r.width / 2, ry = r.height / 2;

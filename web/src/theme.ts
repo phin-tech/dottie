@@ -23,6 +23,8 @@ const DARK_PALETTE = palette(["#93c5fd", "#cbd5e1", "#fca5a5", "#fcd34d", "#86ef
 export const themes: Theme[] = [
   { id: "paper", name: "Paper", background: rgb(0.984, 0.980, 0.965), ink: rgb(0.12, 0.12, 0.13), palette: LIGHT_PALETTE },
   { id: "white", name: "White", background: rgb(1, 1, 1), ink: rgb(0.12, 0.12, 0.13), palette: LIGHT_PALETTE },
+  { id: "studio", name: "Studio", background: rgb(0.973, 0.976, 0.988), ink: rgb(0.102, 0.086, 0.200),
+    palette: palette(["#6366f1", "#64748b", "#f43f5e", "#f59e0b", "#10b981", "#0ea5e9"]) },
   { id: "sepia", name: "Sepia", background: rgb(0.953, 0.914, 0.824), ink: rgb(0.23, 0.18, 0.13),
     palette: palette(["#9a3412", "#78716c", "#b91c1c", "#b45309", "#4d7c0f", "#0e7490"]) },
   { id: "blueprint", name: "Blueprint", background: rgb(0.106, 0.227, 0.361), ink: rgb(0.91, 0.945, 0.984), palette: DARK_PALETTE },

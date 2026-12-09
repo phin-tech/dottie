@@ -51,6 +51,16 @@ extension Exporter {
         let visible = Set(d.layers.filter(\.visible).map(\.id))
         var parts: [(key: String, markup: String)] = []
         let index = d.elementIndex
+        let usedShadows = ShadowStyle.allCases.filter { sh in
+            sh != .none && d.orderedElements.contains { visible.contains($0.layerID) && $0.style.shadow == sh && $0.kind != .connector && $0.kind != .text && $0.kind != .freehand }
+        }
+        if !usedShadows.isEmpty {
+            let filters = usedShadows.compactMap { sh -> String? in
+                guard let spec = sh.spec else { return nil }
+                return "<filter id=\"dottie-shadow-\(sh.rawValue)\" x=\"-25%\" y=\"-25%\" width=\"150%\" height=\"150%\"><feDropShadow dx=\"0\" dy=\"\(num(spec.dy))\" stdDeviation=\"\(num(spec.blur / 2))\" flood-color=\"#0f172a\" flood-opacity=\"\(num(spec.opacity))\"/></filter>"
+            }.joined()
+            parts.append(("shadow-defs", "<defs>\(filters)</defs>\n"))
+        }
         let floors = d.orderedElements.filter { visible.contains($0.layerID) && DungeonGrid.isFloor($0) }
         let rock = DungeonGrid.rock(for: floors).map { rock in
             "<path d=\"\(pathData(rock.path))\" fill=\"none\" stroke=\"\(color(rock.ink))\"\(opacity(rock.ink, attr: "stroke-opacity")) stroke-width=\"\(num(rock.width))\" stroke-linecap=\"round\"/>\n"
@@ -104,11 +114,11 @@ extension Exporter {
                 if let bg = labelBackground {
                     s += "<rect x=\"\(num(r.minX))\" y=\"\(num(r.minY))\" width=\"\(num(r.width))\" height=\"\(num(r.height))\" fill=\"\(color(bg))\"/>\n"
                 }
-                s += textElement(t, frame: r, e: e, centered: true)
+                s += textElement(t, frame: r, e: e, palette: doc.palette, centered: true)
             }
             return s
         case .text:
-            return textElement(e.text ?? "", frame: e.frame, e: e, centered: false)
+            return textElement(e.text ?? "", frame: e.frame, e: e, palette: doc.palette, centered: false)
         case .image:
             let r = e.frame
             var s = ""
@@ -122,42 +132,71 @@ extension Exporter {
         case .freehand:
             return "<path d=\"\(pathData(Renderer.outline(for: e)))\" fill=\"none\" \(strokeAttrs)/>\n"
         case .rectangle, .ellipse, .diamond, .path, .note:
-            var s = ""
-            if e.kind == .note, e.style.fill.a > 0 {
+            var shape = ""
+            if e.kind == .note, e.style.shadow == nil, e.style.fill.a > 0 {
                 let shadow = Renderer.fillPath(for: e).copy(using: [CGAffineTransform(translationX: Note.shadowOffset.width, y: Note.shadowOffset.height)])!
-                s += "<path d=\"\(pathData(shadow))\" fill=\"#000000\" fill-opacity=\"\(num(0.14 * e.style.fill.a))\" stroke=\"none\"/>\n"
+                shape += "<path d=\"\(pathData(shadow))\" fill=\"#000000\" fill-opacity=\"\(num(0.14 * e.style.fill.a))\" stroke=\"none\"/>\n"
             }
             if e.style.fill.a > 0 {
                 if e.style.fillStyle == .solid {
-                    s += "<path d=\"\(pathData(Renderer.fillPath(for: e)))\" fill=\"\(color(e.style.fill))\"\(opacity(e.style.fill, attr: "fill-opacity"))\(e.evenOdd == true ? " fill-rule=\"evenodd\"" : "") stroke=\"none\"/>\n"
+                    shape += "<path d=\"\(pathData(Renderer.fillPath(for: e)))\" fill=\"\(color(e.style.fill))\"\(opacity(e.style.fill, attr: "fill-opacity"))\(e.evenOdd == true ? " fill-rule=\"evenodd\"" : "") stroke=\"none\"/>\n"
                 } else if e.style.fillStyle == .grid {
                     let line = DungeonGrid.lineColor(for: e.style.fill)
-                    s += "<path d=\"\(pathData(Renderer.fillPath(for: e)))\" fill=\"\(color(e.style.fill))\"\(opacity(e.style.fill, attr: "fill-opacity"))\(e.evenOdd == true ? " fill-rule=\"evenodd\"" : "") stroke=\"none\"/>\n"
-                    s += "<path d=\"\(pathData(Renderer.hachurePath(for: e)))\" fill=\"none\" stroke=\"\(color(line))\"\(opacity(line, attr: "stroke-opacity")) stroke-width=\"1\" stroke-linecap=\"round\"/>\n"
+                    shape += "<path d=\"\(pathData(Renderer.fillPath(for: e)))\" fill=\"\(color(e.style.fill))\"\(opacity(e.style.fill, attr: "fill-opacity"))\(e.evenOdd == true ? " fill-rule=\"evenodd\"" : "") stroke=\"none\"/>\n"
+                    shape += "<path d=\"\(pathData(Renderer.hachurePath(for: e)))\" fill=\"none\" stroke=\"\(color(line))\"\(opacity(line, attr: "stroke-opacity")) stroke-width=\"1\" stroke-linecap=\"round\"/>\n"
                 } else {
-                    s += "<path d=\"\(pathData(Renderer.hachurePath(for: e)))\" fill=\"none\" stroke=\"\(color(e.style.fill))\"\(opacity(e.style.fill, attr: "stroke-opacity")) stroke-width=\"\(num(max(1, e.style.strokeWidth / 2)))\" stroke-linecap=\"round\"/>\n"
+                    shape += "<path d=\"\(pathData(Renderer.hachurePath(for: e)))\" fill=\"none\" stroke=\"\(color(e.style.fill))\"\(opacity(e.style.fill, attr: "stroke-opacity")) stroke-width=\"\(num(max(1, e.style.strokeWidth / 2)))\" stroke-linecap=\"round\"/>\n"
                 }
             }
-            s += "<path d=\"\(pathData(Renderer.outline(for: e)))\" fill=\"none\" \(strokeAttrs)/>\n"
+            shape += "<path d=\"\(pathData(Renderer.outline(for: e)))\" fill=\"none\" \(strokeAttrs)/>\n"
+            var s = if let sh = e.style.shadow, sh != .none {
+                "<g filter=\"url(#dottie-shadow-\(sh.rawValue))\">\n\(shape)</g>\n"
+            } else {
+                shape
+            }
             if let t = e.text, !t.isEmpty {
                 // An extension shape's label goes in its labelRect; other shapes keep their whole frame here.
                 let box = e.labelRect == nil ? e.frame : e.labelFrame
-                s += e.kind == .note ? noteText(t, e: e) : textElement(t, frame: box, e: e, centered: true)
+                s += e.kind == .note ? noteText(t, e: e) : textElement(t, frame: box, e: e, palette: doc.palette, centered: true)
             }
             return s
         }
     }
 
-    private static func textElement(_ text: String, frame: CGRect, e: Element, centered: Bool) -> String {
+    private static func textElement(_ text: String, frame: CGRect, e: Element, palette: [PaletteColor] = Theme.lightPalette, centered: Bool) -> String {
         let size = e.style.fontSize
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         let lineHeight = size * 1.2
         let total = lineHeight * Double(lines.count)
-        let x = centered ? frame.midX : frame.minX
+        let align = e.style.textAlign ?? (centered ? .center : .left)
+        let x: Double = switch align {
+        case .left: frame.minX
+        case .center: frame.midX
+        case .right: frame.maxX
+        }
         let top = centered ? frame.midY - total / 2 : frame.minY
-        var s = "<text x=\"\(num(x))\" font-family=\"\(escape(Fonts.cssFamily(e.style.font)))\" font-size=\"\(num(size))\" fill=\"\(color(e.labelColor))\"\(centered ? " text-anchor=\"middle\"" : "")>"
+        var attrs = "x=\"\(num(x))\" font-family=\"\(escape(Fonts.cssFamily(e.style.font)))\" font-size=\"\(num(size))\""
+        if let w = e.style.fontWeight?.cssValue { attrs += " font-weight=\"\(w)\"" }
+        if e.style.italic == true { attrs += " font-style=\"italic\"" }
+        if let ls = e.style.letterSpacing, abs(ls) > 1e-9 { attrs += " letter-spacing=\"\(num(ls))\"" }
+        let anchor = align == .center ? " text-anchor=\"middle\"" : align == .right ? " text-anchor=\"end\"" : ""
+        attrs += " fill=\"\(color(e.labelColor))\"\(anchor)"
+        var s = "<text \(attrs)>"
+        let rich = e.style.richText == true
         for (i, line) in lines.enumerated() {
-            s += "<tspan x=\"\(num(x))\" y=\"\(num(top + lineHeight * (Double(i) + 0.8)))\">\(escape(line))</tspan>"
+            let y = num(top + lineHeight * (Double(i) + 0.8))
+            if rich {
+                let inner = RichText.parseLine(line, palette: palette).map { span -> String in
+                    var a = ""
+                    if span.bold, e.style.fontWeight != .bold { a += " font-weight=\"700\"" }
+                    if span.italic, e.style.italic != true { a += " font-style=\"italic\"" }
+                    if let c = span.color { a += " fill=\"\(color(c))\"\(opacity(c, attr: "fill-opacity"))" }
+                    return a.isEmpty ? escape(span.text) : "<tspan\(a)>\(escape(span.text))</tspan>"
+                }.joined()
+                s += "<tspan x=\"\(num(x))\" y=\"\(y)\">\(inner)</tspan>"
+            } else {
+                s += "<tspan x=\"\(num(x))\" y=\"\(y)\">\(escape(line))</tspan>"
+            }
         }
         return s + "</text>\n"
     }

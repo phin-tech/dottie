@@ -28,8 +28,29 @@ const connectors = new Cache<[Path, Path]>();
 
 function shapeKey(e: Element, tag: number): string {
   const s = e.style;
-  return [tag, e.kind, e.x, e.y, e.width, e.height, e.seed, s.roughness, s.bowing, s.strokeWidth, s.fillStyle,
+  return [tag, e.kind, e.x, e.y, e.width, e.height, e.seed, s.roughness, s.bowing, s.strokeWidth, s.cornerRadius ?? 0, s.fillStyle,
     s.fillStyle === "grid" ? cellSize(e) : 0, e.path ? e.path.join(",") : e.subpaths ? JSON.stringify(e.subpaths) : ""].join("|");
+}
+
+function clampedRadius(r: Rect, radius: number | null | undefined): number {
+  if (!radius || radius <= 0) return 0;
+  return Math.min(radius, Math.min(r.width, r.height) / 2);
+}
+
+function sketchyRoundedRect(r: Rect, radius: number, rng: SeededRNG, roughness: number, bowing: number): Path {
+  const cr = Math.min(radius, Math.min(r.width, r.height) / 2);
+  const k = cr * 0.5522847498;
+  const x0 = r.x, y0 = r.y, x1 = maxX(r), y1 = maxY(r);
+  const out = new Path();
+  if (x1 - x0 > 2 * cr) Rough.line({ x: x0 + cr, y: y0 }, { x: x1 - cr, y: y0 }, rng, roughness, bowing, true, out);
+  out.moveTo({ x: x1 - cr, y: y0 }).curveTo({ x: x1, y: y0 + cr }, { x: x1 - cr + k, y: y0 }, { x: x1, y: y0 + cr - k });
+  if (y1 - y0 > 2 * cr) Rough.line({ x: x1, y: y0 + cr }, { x: x1, y: y1 - cr }, rng, roughness, bowing, true, out);
+  out.moveTo({ x: x1, y: y1 - cr }).curveTo({ x: x1 - cr, y: y1 }, { x: x1, y: y1 - cr + k }, { x: x1 - cr + k, y: y1 });
+  if (x1 - x0 > 2 * cr) Rough.line({ x: x1 - cr, y: y1 }, { x: x0 + cr, y: y1 }, rng, roughness, bowing, true, out);
+  out.moveTo({ x: x0 + cr, y: y1 }).curveTo({ x: x0, y: y1 - cr }, { x: x0 + cr - k, y: y1 }, { x: x0, y: y1 - cr + k });
+  if (y1 - y0 > 2 * cr) Rough.line({ x: x0, y: y1 - cr }, { x: x0, y: y0 + cr }, rng, roughness, bowing, true, out);
+  out.moveTo({ x: x0, y: y0 + cr }).curveTo({ x: x0 + cr, y: y0 }, { x: x0, y: y0 + cr - k }, { x: x0 + cr - k, y: y0 });
+  return out;
 }
 
 /** The `.grid` cell size actually drawn. */
@@ -65,8 +86,12 @@ function computeOutline(e: Element): Path {
       return freehandPath(e);
     case "path":
       return rough <= 0 ? shapePath(e) : sketchyShape(e, rng);
-    default:   // rectangle, note, image, and kinds this version doesn't know
-      return rough <= 0 ? Path.rect(r) : Rough.polygon(corners(r), rng, rough, e.style.bowing);
+    default: {  // rectangle, note, image, and kinds this version doesn't know
+      const cr = clampedRadius(r, e.style.cornerRadius);
+      if (rough <= 0) return cr > 0 ? Path.roundedRect(r, cr) : Path.rect(r);
+      if (cr > 0) return sketchyRoundedRect(r, cr, rng, rough, e.style.bowing);
+      return Rough.polygon(corners(r), rng, rough, e.style.bowing);
+    }
   }
 }
 
@@ -143,7 +168,8 @@ export function fillPath(e: Element): Path {
   if (e.kind === "ellipse") return Path.ellipse(r);
   if (e.kind === "path") return shapePath(e);
   if (e.kind === "diamond") return new Path().addLines(diamondPoints(r)).close();
-  return Path.rect(r);
+  const cr = clampedRadius(r, e.style.cornerRadius);
+  return cr > 0 ? Path.roundedRect(r, cr) : Path.rect(r);
 }
 
 /** Pen-shaded fill for hachure / crossHatch, or the cell lines of a grid fill; empty for solid fills. */
@@ -194,7 +220,8 @@ export function connectorParts(e: Element, index: Index, page?: Page): [Path, Pa
   const [a, b] = endpoints(e, index);
   const r = route(e, index);
   const hops = c.hops === true && page ? hopCrossings(e, r, page, index) : [];
-  const key = [e.seed, e.style.roughness, e.style.bowing, e.style.strokeWidth, c.routing, c.startHead, c.endHead,
+  const key = [e.seed, e.style.roughness, e.style.bowing, e.style.strokeWidth, e.style.cornerRadius ?? 0,
+    c.routing, c.startHead, c.endHead, c.midHead ?? "", c.midHeadPosition ?? "",
     c.start.port, c.end.port, a.x, a.y, b.x, b.y, JSON.stringify(c.waypoints), JSON.stringify(hops)].join("|");
   return connectors.get(key, () => computeConnector(e, r, hops));
 }
@@ -361,19 +388,40 @@ function computeConnector(e: Element, r: Route, hops: number[][]): [Path, Path] 
       if (rough <= 0) path.moveTo(p).lineTo(q);
       else Rough.line(p, q, rng, rough, bow, true, path);
     };
+    const elbowRadius = c.routing === "elbow" && pts.length >= 3 ? (e.style.cornerRadius ?? 0) : 0;
+    const cornerR = new Array<number>(pts.length).fill(0);
+    if (elbowRadius > 0) {
+      for (let i = 1; i < pts.length - 1; i++) {
+        const l1 = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+        const l2 = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y);
+        cornerR[i] = Math.min(elbowRadius, l1 / 2, l2 / 2);
+      }
+    }
     for (let i = 0; i < Math.max(pts.length - 1, 0); i++) {
       const p = pts[i], q = pts[i + 1];
       const length = Math.hypot(q.x - p.x, q.y - p.y);
       const u = length > 0 ? { x: (q.x - p.x) / length, y: (q.y - p.y) / length } : { x: 0, y: 0 };
       const at = (d: number): Point => ({ x: p.x + u.x * d, y: p.y + u.y * d });
-      let from = p;
+      const trimStart = cornerR[i];
+      const trimEnd = cornerR[i + 1];
+      const segStart = trimStart > 0 ? at(trimStart) : p;
+      const segEnd = trimEnd > 0 ? at(length - trimEnd) : q;
+      let from = segStart;
       for (const d of i < hops.length ? hops[i] : []) {
+        if (d - rad < trimStart || d + rad > length - trimEnd) continue;
         const s = at(d - rad), t = at(d + rad);
         straight(from, s);
         hop(s, t, u, rad);
         from = t;
       }
-      straight(from, q);
+      straight(from, segEnd);
+      if (trimEnd > 0 && i + 2 < pts.length) {
+        const next = pts[i + 2];
+        const nl = Math.hypot(next.x - q.x, next.y - q.y);
+        const nu = nl > 0 ? { x: (next.x - q.x) / nl, y: (next.y - q.y) / nl } : { x: 0, y: 0 };
+        const exitPt = { x: q.x + nu.x * trimEnd, y: q.y + nu.y * trimEnd };
+        path.moveTo(segEnd).quadTo(exitPt, q);
+      }
     }
   } else {
     const pts = r.points;
@@ -442,6 +490,29 @@ function computeConnector(e: Element, r: Route, hops: number[][]): [Path, Path] 
   if (pts.length > 1) {
     head(c.endHead, pts[pts.length - 1], pts[pts.length - 2]);
     head(c.startHead, pts[0], pts[1]);
+    if (c.midHead && c.midHead !== "none") {
+      const pos = Math.min(Math.max(c.midHeadPosition ?? 0.5, 0.05), 0.95);
+      const segs: number[] = [];
+      let total = 0;
+      for (let i = 0; i < pts.length - 1; i++) {
+        const l = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y);
+        segs.push(l);
+        total += l;
+      }
+      if (total > 0) {
+        let rem = total * pos;
+        for (let i = 0; i < segs.length; i++) {
+          if (rem <= segs[i] || i === segs.length - 1) {
+            const t = segs[i] > 0 ? rem / segs[i] : 0;
+            const tip = { x: pts[i].x + (pts[i + 1].x - pts[i].x) * t, y: pts[i].y + (pts[i + 1].y - pts[i].y) * t };
+            const dx = pts[i + 1].x - pts[i].x, dy = pts[i + 1].y - pts[i].y;
+            head(c.midHead, tip, { x: tip.x - dx, y: tip.y - dy });
+            break;
+          }
+          rem -= segs[i];
+        }
+      }
+    }
   }
   return [path, solid];
 }

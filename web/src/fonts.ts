@@ -6,7 +6,7 @@ import type { Element, Page } from "./model.ts";
 import { type Face, families } from "./metrics.ts";
 import { BUNDLED_FONTS, bundledFamily } from "./text.ts";
 
-const FACES: Face[] = ["bold", "boldItalic", "italic", "regular"];
+const FACES: Face[] = ["bold", "boldItalic", "italic", "medium", "regular", "semibold"];
 
 /** A bundled font file's name in dist/fonts, e.g. "caveat-bold.woff2". */
 export function fontFile(family: string, face: Face): string {
@@ -63,7 +63,8 @@ export function addFonts(fonts: string[], data: Record<string, Partial<Record<Fa
       if (encoded) source = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
       else if (!own) source = `url(${JSON.stringify(base + fontFile(family, face))}) format("woff2")`;
       else continue;
-      const descriptors = { weight: face.startsWith("bold") ? "bold" : "normal", style: face === "italic" || face === "boldItalic" ? "italic" : "normal" };
+      const weight = face === "medium" ? "500" : face === "semibold" ? "600" : face.startsWith("bold") ? "bold" : "normal";
+      const descriptors = { weight, style: face === "italic" || face === "boldItalic" ? "italic" : "normal" };
       document.fonts.add(new FontFace(family, source as BufferSource | string, descriptors));
     }
   }

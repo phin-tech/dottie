@@ -6,15 +6,31 @@ import Foundation
 /// Mac, drawn when it is there and never embedded, so elsewhere it falls back to Helvetica Neue.
 public enum Fonts {
     public static let defaultFamily = "Helvetica Neue"
-    /// The bundled handwriting fonts, in the order menus list them.
-    public static let bundled = ["Caveat", "Patrick Hand", "Architects Daughter"]
+    /// Bundled clean fonts (sans-serif and monospace).
+    public static let cleanBundled = ["Inter", "JetBrains Mono"]
+    /// Bundled handwriting fonts.
+    public static let handwritingBundled = ["Caveat", "Patrick Hand", "Architects Daughter"]
+    /// All bundled fonts, in the order menus list them.
+    public static let bundled = cleanBundled + handwritingBundled
     /// What follows a font's name in SVG, so a viewer without it draws Helvetica Neue's stand-ins.
     static let cssFallback = "Helvetica Neue, Helvetica, Arial, sans-serif"
 
     public enum Face: String, CaseIterable, Sendable {
-        case regular, bold, italic, boldItalic
+        case regular, medium, semibold, bold, italic, boldItalic
+        init(weight: FontWeight, italic: Bool) {
+            if italic {
+                self = (weight == .bold || weight == .semibold) ? .boldItalic : .italic
+            } else {
+                switch weight {
+                case .regular: self = .regular
+                case .medium: self = .medium
+                case .semibold: self = .semibold
+                case .bold: self = .bold
+                }
+            }
+        }
         init(bold: Bool, italic: Bool) {
-            self = bold ? (italic ? .boldItalic : .bold) : (italic ? .italic : .regular)
+            self.init(weight: bold ? .bold : .regular, italic: italic)
         }
     }
 
@@ -45,20 +61,32 @@ public enum Fonts {
         return Face.allCases.filter { descriptors[b]?[$0] != nil }
     }
 
-    /// `family` (nil for Helvetica Neue) at `size`. A bundled font without the face asked for uses its regular
-    /// face, as CoreText does for an installed font; a font that isn't installed is Helvetica Neue.
-    public static func font(_ family: String?, size: Double, bold: Bool = false, italic: Bool = false) -> CTFont {
+    /// `family` (nil for Helvetica Neue) at `size` with `weight` and `italic`. A bundled font without the face asked
+    /// for falls back to its nearest face (bold for semibold, else regular); an uninstalled font is Helvetica Neue.
+    public static func font(_ family: String?, size: Double, weight: FontWeight = .regular, italic: Bool = false) -> CTFont {
         if let b = bundledFamily(family), let faces = descriptors[b] {
-            let d = faces[Face(bold: bold, italic: italic)] ?? faces[.regular]!
+            let wanted = Face(weight: weight, italic: italic)
+            let d = faces[wanted]
+                ?? (wanted == .semibold ? faces[.bold] : nil)
+                ?? (wanted == .boldItalic ? faces[.bold] ?? faces[.italic] : nil)
+                ?? faces[.regular]!
             return CTFontCreateWithFontDescriptor(d, size, nil)
         }
         let name = family.flatMap { isInstalled($0) ? $0 : nil } ?? defaultFamily
+        if name == defaultFamily, weight == .medium, !italic {
+            return CTFontCreateWithName("HelveticaNeue-Medium" as CFString, size, nil)
+        }
         let base = CTFontCreateWithName(name as CFString, size, nil)
         var traits: CTFontSymbolicTraits = []
-        if bold { traits.insert(.traitBold) }
+        if weight == .bold || weight == .semibold { traits.insert(.traitBold) }
         if italic { traits.insert(.traitItalic) }
         guard !traits.isEmpty else { return base }
         return CTFontCreateCopyWithSymbolicTraits(base, size, nil, traits, traits) ?? base
+    }
+
+    /// `family` (nil for Helvetica Neue) at `size`. Convenience overload for bold/italic callers.
+    public static func font(_ family: String?, size: Double, bold: Bool, italic: Bool = false) -> CTFont {
+        font(family, size: size, weight: bold ? .bold : .regular, italic: italic)
     }
 
     nonisolated(unsafe) private static var installed: [String: Bool] = [:]
@@ -106,7 +134,13 @@ public enum Fonts {
             guard let b = bundledFamily(family), let faces = BundledFonts.faces[b] else { continue }
             for face in Face.allCases {
                 guard let data = faces[face.rawValue] else { continue }
-                let weight = face == .bold || face == .boldItalic ? "bold" : "normal"
+                let weight: String
+                switch face {
+                case .regular, .italic: weight = "normal"
+                case .medium: weight = "500"
+                case .semibold: weight = "600"
+                case .bold, .boldItalic: weight = "bold"
+                }
                 let style = face == .italic || face == .boldItalic ? "italic" : "normal"
                 css += "@font-face{font-family:'\(b)';font-weight:\(weight);font-style:\(style);src:url(data:font/woff2;base64,\(data)) format('woff2');}"
             }

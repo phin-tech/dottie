@@ -33,6 +33,10 @@ public struct ConnectorData: Codable, Equatable, Sendable {
     public var routing: Routing = .straight
     public var startHead: Arrowhead = .none
     public var endHead: Arrowhead = .arrow
+    /// Optional arrowhead drawn along the connector body (e.g. a directional chevron on a loop); nil is `.none`.
+    public var midHead: Arrowhead? = nil
+    /// Where along the connector's arc length (0...1) `midHead` sits; nil is 0.5.
+    public var midHeadPosition: Double? = nil
     /// Bends the user dragged in, start to end, on the canvas. The line passes through each in turn, whatever its
     /// routing; they stay put when the end shapes move, and move with the connector. Nil (or empty) routes it
     /// from its ends alone.
@@ -49,7 +53,7 @@ public struct ConnectorData: Codable, Equatable, Sendable {
         guard let cost, cost.isFinite else { return 1 }
         return min(max(cost, 0), 1_000_000)
     }
-    private enum CodingKeys: String, CodingKey { case start, end, routing, startHead, endHead, waypoints, hops, avoid, cost }
+    private enum CodingKeys: String, CodingKey { case start, end, routing, startHead, endHead, midHead, midHeadPosition, waypoints, hops, avoid, cost }
 
     // Strict as ever for the line itself; lenient for `hops`, `avoid` and `cost`, which a file of the wrong type loses
     // rather than failing the page.
@@ -60,6 +64,8 @@ public struct ConnectorData: Codable, Equatable, Sendable {
         routing = try c.decodeIfPresent(Routing.self, forKey: .routing) ?? .straight
         startHead = try c.decodeIfPresent(Arrowhead.self, forKey: .startHead) ?? .none
         endHead = try c.decodeIfPresent(Arrowhead.self, forKey: .endHead) ?? .arrow
+        midHead = ((try? c.decodeIfPresent(Arrowhead.self, forKey: .midHead)) ?? nil).flatMap { $0 == .none ? nil : $0 }
+        midHeadPosition = ((try? c.decodeIfPresent(Double.self, forKey: .midHeadPosition)) ?? nil).flatMap { $0.isFinite ? min(max($0, 0.05), 0.95) : nil }
         waypoints = try c.decodeIfPresent([Waypoint].self, forKey: .waypoints)
         hops = (try? c.decodeIfPresent(Bool.self, forKey: .hops)) ?? nil
         avoid = (try? c.decodeIfPresent(Bool.self, forKey: .avoid)) ?? nil

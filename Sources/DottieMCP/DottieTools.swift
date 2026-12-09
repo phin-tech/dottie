@@ -26,8 +26,8 @@ private let routingValues = ["straight", "curved", "elbow"]
 private let fillStyleValues = ["solid", "hachure", "crossHatch", "grid"]
 private let dashValues = ["solid", "dashed", "dotted"]
 private let headValues = ["none", "arrow", "triangle", "dot", "bar"]
-private let fontProp = prop("string", "Font for the text: Caveat, Patrick Hand or Architects Daughter (handwriting, embedded in exports), "
-        + "Helvetica Neue (the default), or any font installed on this Mac (named in exports, not embedded)")
+private let fontProp = prop("string", "Font for the text: Inter (clean sans), JetBrains Mono (clean mono), Caveat, Patrick Hand or Architects Daughter "
+        + "(handwriting) — all bundled and embedded in exports; Helvetica Neue (the default); or any font installed on this Mac (named in exports, not embedded)")
 
 /// Look options shared by add_shape, add_connector and update_element.
 private let lookProps: [String: Value] = [
@@ -40,6 +40,15 @@ private let lookProps: [String: Value] = [
     "rotation": prop("number", "Degrees clockwise about the shape's center (shapes only)"),
     "start_head": prop("string", "Connector start arrowhead", enum: headValues),
     "end_head": prop("string", "Connector end arrowhead", enum: headValues),
+    "mid_head": prop("string", "Connector mid-path directional arrowhead (e.g. arrow on a loop)", enum: headValues),
+    "mid_head_position": prop("number", "Arc-length fraction (0.05 to 0.95, default 0.5) where mid_head sits"),
+    "corner_radius": prop("number", "Corner radius in points (0 to 200) for rounded rectangles and rounded elbow bends"),
+    "font_weight": prop("string", "Weight of text and labels", enum: FontWeight.allCases.map(\.rawValue)),
+    "italic": prop("boolean", "Whether text and labels are italic"),
+    "shadow": prop("string", "Soft elevation shadow for shapes", enum: ShadowStyle.allCases.map(\.rawValue)),
+    "rich_text": prop("boolean", "Parse lightweight inline formatting (**bold**, *italic*, [text](color)) in text and labels"),
+    "letter_spacing": prop("number", "Extra character tracking in points (-4 to 24; 0 is normal)"),
+    "text_align": prop("string", "Horizontal alignment for text boxes and labels", enum: TextAlign.allCases.map(\.rawValue)),
     "font": fontProp,
     "font_size": prop("number", "Text size in points, 4 to 200 (default 18; notes 16)"),
     "waypoints": .object(["type": "array", "items": .object(["type": "object", "required": .array(["x", "y"]),
@@ -56,8 +65,9 @@ private let lookProps: [String: Value] = [
 ]
 
 /// The look fields a connector takes, for build_diagram's edges.
-private let edgeLookProps = lookProps.filter { ["dash", "stroke_width", "bowing", "start_head", "end_head", "font", "font_size", "hops",
-                                                 "avoid", "text_color", "cost"].contains($0.key) }
+private let edgeLookProps = lookProps.filter { ["dash", "stroke_width", "bowing", "start_head", "end_head", "mid_head", "mid_head_position",
+                                                 "corner_radius", "font", "font_size", "font_weight", "italic", "rich_text", "letter_spacing",
+                                                 "text_align", "hops", "avoid", "text_color", "cost"].contains($0.key) }
 
 /// build_diagram's edge fields: what a connector is made with, and its look.
 private let buildEdgeProps: [String: Value] = {
@@ -248,7 +258,16 @@ private struct Args {
                         rotation: double("rotation"), gridSize: double("grid_size"),
                         font: string("font"), fontSize: double("font_size"), waypoints: try points("waypoints"), hops: bool("hops"),
                         textColor: try string("text_color").map { $0.isEmpty ? nil : try color("text_color") },
-                        cost: double("cost"), avoid: bool("avoid"))
+                        cost: double("cost"), avoid: bool("avoid"),
+                        cornerRadius: double("corner_radius"),
+                        fontWeight: try enumValue("font_weight", FontWeight.allCases.map(\.rawValue)),
+                        italic: bool("italic"),
+                        shadow: try enumValue("shadow", ShadowStyle.allCases.map(\.rawValue)),
+                        richText: bool("rich_text"),
+                        letterSpacing: double("letter_spacing"),
+                        textAlign: try enumValue("text_align", TextAlign.allCases.map(\.rawValue)),
+                        midHead: try enumValue("mid_head", headValues),
+                        midHeadPosition: double("mid_head_position"))
     }
 
     /// A list of {x, y} points.
@@ -424,6 +443,7 @@ actor DottieTools {
                 "palette": .object(["type": "object", "additionalProperties": .object(["type": "string"]),
                     "description": .string("Palette colors to set or add, name to hex, e.g. {\"accent\": \"#7c3aed\", "
                         + "\"brand\": \"#0f766e\"}; makes the theme the page's own")]),
+                "preset": prop("string", "Optional look preset applied across the page: modern/clean (studio theme, crisp roughness 0, Inter, rounded corners) or sketchy", enum: ["modern", "clean", "sketchy"]),
              ], required: ["path"])),
         Tool(name: "set_logic",
              description: "Set the page's click logic: JavaScript defining handlers that clicks run (update_element click_run), "
@@ -839,9 +859,60 @@ actor DottieTools {
              inputSchema: schema(["path": pathProp, "page": prop("string", "Page to rename, by name or 1-based number"),
                                   "name": prop("string", "New name")], required: ["path", "page", "name"])),
         Tool(name: "auto_layout",
-             description: "Re-arrange all shapes into ranks, using existing connectors as edges.",
-             inputSchema: schema(["path": pathProp, "page": pageProp,
-                                  "direction": prop("string", "TB (default) or LR", enum: ["TB", "LR"])], required: ["path"])),
+             description: "Re-arrange shapes on a page, selection, or container using layered (flowchart/DAG, container-aware), "
+                + "tidy (minimal-displacement de-overlap + snap-align), grid, row, column, comparison (2-column), or radial (hub-and-spoke).",
+             inputSchema: schema([
+                "path": pathProp, "page": pageProp,
+                "mode": prop("string", "Layout strategy (default layered)", enum: DiagramOps.LayoutMode.allCases.map(\.rawValue)),
+                "direction": prop("string", "TB (default) or LR, for layered mode", enum: ["TB", "LR"]),
+                "rank_gap": prop("number", "Gap between ranks/rows in px (default 90)"),
+                "node_gap": prop("number", "Gap between sibling nodes/columns in px (default 50)"),
+                "ids": .object(["type": "array", "description": "Optional subset of element ids to lay out without disturbing the rest",
+                                "items": .object(["type": "string"])]),
+                "container_id": prop("string", "Optional container id: lay out only its direct children"),
+                "columns": prop("integer", "Columns per row for grid mode"),
+                "fit_text": prop("boolean", "Expand shapes whose labels overflow before laying out (default false)"),
+             ], required: ["path"])),
+        Tool(name: "check_layout",
+             description: "Run deterministic preflight critique on a page: text overflow, WCAG contrast, shape overlaps, "
+                + "tight gaps, near-alignment, uneven spacing, connectors cutting through shapes, label collisions, "
+                + "crossings without hops, almost-bound endpoints, container hygiene, and interactive wiring warnings. "
+                + "Set annotate=true to also return a highlighted PNG with F1/F2 badges pointing at each finding.",
+             inputSchema: schema([
+                "path": pathProp, "page": pageProp,
+                "profile": prop("string", "Tuning profile: general (default, diagram-agnostic), flowchart, or architecture",
+                                enum: LayoutCritique.Profile.allCases.map(\.rawValue)),
+                "at": prop("number", "For an animated page, the second to inspect (default poster frame)"),
+                "state": stateProp,
+                "annotate": prop("boolean", "Also render a PNG with visual highlight boxes and F1/F2 finding badges (default false)"),
+                "out_path": prop("string", "Optional absolute path ending in .png to save the annotated highlight image"),
+                "scale": prop("number", "Pixel scale for annotated PNG (default 2)"),
+                "max_width": prop("number", "Cap annotated PNG width in pixels"),
+                "limit": prop("integer", "Maximum findings to return (default 60)"),
+             ], required: ["path"])),
+        Tool(name: "fix_layout",
+             description: "Deterministically fix layout findings with minimal displacement (one undo step). "
+                + "Pass specific finding ids from check_layout (e.g. [\"F1\", \"F3\"]) to cherry-pick fixes while keeping "
+                + "intentional overlaps or freeform placement, or pass fix categories.",
+             inputSchema: schema([
+                "path": pathProp, "page": pageProp,
+                "profile": prop("string", "Profile matching check_layout (default general)",
+                                enum: LayoutCritique.Profile.allCases.map(\.rawValue)),
+                "findings": .object(["type": "array", "description": "Optional finding ids from check_layout (e.g. [\"F1\", \"F3\"]) to fix",
+                                     "items": .object(["type": "string"])]),
+                "fixes": .object(["type": "array", "description": "Optional fix categories to allow (default all safe fixes)",
+                                  "items": .object(["type": "string", "enum": .array(LayoutCritique.FixAction.allCases.map { .string($0.rawValue) })])]),
+             ], required: ["path"])),
+        Tool(name: "arrange",
+             description: "Surgical layout polish on chosen shapes: align edges/centers, distribute evenly (with optional gap), "
+                + "match width/height/size, fit_text to stop clipping, or reroute connectors without moving shapes.",
+             inputSchema: schema([
+                "path": pathProp, "page": pageProp,
+                "op": prop("string", "Operation to perform", enum: DiagramOps.ArrangeOp.allCases.map(\.rawValue)),
+                "ids": .object(["type": "array", "description": "Element ids to arrange (optional for fit_text and reroute)",
+                                "items": .object(["type": "string"])]),
+                "gap": prop("number", "Optional fixed gap in px for distribute_horizontal / distribute_vertical"),
+             ], required: ["path", "op"])),
         Tool(name: "export_png",
              description: "Render the diagram to a PNG and return it as an image so you can check the result. "
                 + "Optionally also save it to out_path. Set sketchy=false to render the same drawing clean. "
@@ -1579,6 +1650,9 @@ actor DottieTools {
                 } else if let t = a.string("theme") {
                     try DiagramOps.setTheme(&file.pages[p], id: t)
                 }
+                if let preset = a.string("preset"), !preset.isEmpty {
+                    try DiagramOps.applyStylePreset(&file.pages[p], preset: preset)
+                }
             } catch let e as OpsError { throw ToolFailure(message: e.description) }
             if custom || a.string("theme") != nil { try save(file, to: url) }
             let page = file.pages[p]
@@ -2062,9 +2136,101 @@ actor DottieTools {
             let url = try fileURL(a)
             var file = try load(url)
             let p = try pageIndex(file, a)
-            DiagramOps.autoLayout(&file.pages[p], direction: LayoutDirection(rawValue: a.string("direction") ?? "TB") ?? .topToBottom)
+            let mode = try a.string("mode").map { s -> DiagramOps.LayoutMode in
+                guard let m = DiagramOps.LayoutMode(rawValue: s) else {
+                    throw ToolFailure(message: "'mode' must be one of \(DiagramOps.LayoutMode.allCases.map(\.rawValue).joined(separator: ", "))")
+                }
+                return m
+            } ?? .layered
+            let dir = LayoutDirection(rawValue: a.string("direction") ?? "TB") ?? .topToBottom
+            let ids = try a.uuids("ids")
+            let containerID = try a.string("container_id").map { s -> UUID in
+                guard let u = UUID(uuidString: s) else { throw ToolFailure(message: "'container_id' is not a valid element id: \(s)") }
+                return u
+            }
+            DiagramOps.autoLayout(
+                &file.pages[p], direction: dir, mode: mode,
+                rankGap: a.double("rank_gap") ?? 90, nodeGap: a.double("node_gap") ?? 50,
+                ids: ids, containerID: containerID, columns: a.double("columns").map(Int.init),
+                fitText: a.bool("fit_text") ?? false
+            )
             try save(file, to: url)
-            return text("Re-laid out \(file.pages[p].elements.filter { $0.kind != .connector }.count) shapes" + on(file, p))
+            let count = ids?.count ?? file.pages[p].elements.filter { $0.kind != .connector }.count
+            return text("Laid out \(count) shapes (\(mode.rawValue))" + on(file, p))
+
+        case "check_layout":
+            let file = try load(try fileURL(a))
+            let page = file.pages[try pageIndex(file, a)].starting(with: try a.state())
+            let doc = a.double("at").map(page.resolved) ?? page.still
+            let profile = try a.string("profile").map { s -> LayoutCritique.Profile in
+                guard let pr = LayoutCritique.Profile(rawValue: s) else {
+                    throw ToolFailure(message: "'profile' must be general, flowchart, or architecture")
+                }
+                return pr
+            } ?? .general
+            let report = LayoutCritique.analyze(doc, profile: profile, limit: max(1, a.double("limit").map(Int.init) ?? 60))
+            let wantAnnotate = (a.bool("annotate") ?? false) || a.string("out_path") != nil
+            var parts: [Tool.Content] = []
+            var note = try json(report)
+            if wantAnnotate && !doc.elements.isEmpty {
+                let scale = DiagramOps.exportScale(doc, scale: a.double("scale"), maxWidth: a.double("max_width"))
+                if let png = LayoutCritique.annotatedPNG(doc, report: report, scale: scale) {
+                    if a.string("out_path") != nil {
+                        let out = try fileURL(a, key: "out_path", ext: "png")
+                        try FileManager.default.createDirectory(at: out.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        try png.write(to: out, options: .atomic)
+                        note += "\nAnnotated review image saved to \(out.path)"
+                    }
+                    if a.bool("annotate") ?? false {
+                        parts.append(.png(png))
+                    }
+                }
+            }
+            parts.append(.plain(note))
+            return .init(content: parts)
+
+        case "fix_layout":
+            let url = try fileURL(a)
+            var file = try load(url)
+            let p = try pageIndex(file, a)
+            let profile = try a.string("profile").map { s -> LayoutCritique.Profile in
+                guard let pr = LayoutCritique.Profile(rawValue: s) else {
+                    throw ToolFailure(message: "'profile' must be general, flowchart, or architecture")
+                }
+                return pr
+            } ?? .general
+            let findingIDs = a.raw["findings"]?.arrayValue?.compactMap(\.stringValue)
+            let fixes: [LayoutCritique.FixAction]? = try a.raw["fixes"]?.arrayValue?.compactMap(\.stringValue).map { s in
+                guard let f = LayoutCritique.FixAction(rawValue: s) else {
+                    throw ToolFailure(message: "Unknown fix action '\(s)'")
+                }
+                return f
+            }
+            let result = LayoutCritique.fix(&file.pages[p], findings: findingIDs, fixes: fixes, profile: profile)
+            if !result.changedElements.isEmpty {
+                try save(file, to: url)
+            }
+            return text(try json(result))
+
+        case "arrange":
+            let url = try fileURL(a)
+            var file = try load(url)
+            let p = try pageIndex(file, a)
+            let opName = try a.require("op")
+            guard let op = DiagramOps.ArrangeOp(rawValue: opName) else {
+                throw ToolFailure(message: "Unknown arrange op '\(opName)'")
+            }
+            let ids = try a.uuids("ids") ?? []
+            let changed: [UUID]
+            do {
+                changed = try DiagramOps.arrange(&file.pages[p], op: op, ids: ids, gap: a.double("gap"))
+            } catch let e as OpsError {
+                throw ToolFailure(message: e.description)
+            }
+            if !changed.isEmpty {
+                try save(file, to: url)
+            }
+            return text("Applied \(op.rawValue) (\(changed.count) element\(changed.count == 1 ? "" : "s") updated)" + on(file, p))
 
         case "export_png":
             let file = try load(try fileURL(a))

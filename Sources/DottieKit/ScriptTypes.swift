@@ -254,6 +254,10 @@ extension DottieScript {
         type FillStyle = "solid" | "hachure" | "crossHatch" | "grid";
         type Dash = "solid" | "dashed" | "dotted";
         type Arrowhead = "none" | "arrow" | "triangle" | "dot" | "bar";
+        type FontWeight = "regular" | "medium" | "semibold" | "bold";
+        type ShadowStyle = "none" | "subtle" | "card" | "lifted";
+        type TextAlign = "left" | "center" | "right";
+        type StylePreset = "modern" | "clean" | "sketchy";
         type Routing = "straight" | "curved" | "elbow";
         /** A side of a shape, where a connector can be pinned to its midpoint. */
         type Port = "top" | "right" | "bottom" | "left";
@@ -276,6 +280,10 @@ extension DottieScript {
             name?: string;
             background?: string;
             ink?: string;
+            /** Optional look preset ("modern" | "clean" | "sketchy") applied to the page. */
+            preset?: StylePreset;
+            /** Element ids to scope `preset` to (omit for the whole page). */
+            ids?: string[];
             palette: Record<string, string>;
         }
         interface ContainerOptions {
@@ -298,6 +306,10 @@ extension DottieScript {
             name?: string;
             background?: string;
             ink?: string;
+            /** Optional look preset ("modern" | "clean" | "sketchy") applied to the page. */
+            preset?: StylePreset;
+            /** Element ids to scope `preset` to (omit for the whole page). */
+            ids?: string[];
             /** Palette colors to set or add, name to hex; any of these makes the theme the page's own. */
             palette?: Record<string, string>;
         }
@@ -497,6 +509,24 @@ extension DottieScript {
             startHead?: Arrowhead;
             /** Connectors only. */
             endHead?: Arrowhead;
+            /** Connectors only: optional arrowhead drawn along the connector body. */
+            midHead?: Arrowhead;
+            /** Connectors only: arc-length fraction (0.05-0.95) where midHead sits; default 0.5. */
+            midHeadPosition?: number;
+            /** Corner radius in points for rectangles and elbow connector bends (0-200). */
+            cornerRadius?: number;
+            /** Text and label font weight. */
+            fontWeight?: FontWeight;
+            /** Text and label italic style. */
+            italic?: boolean;
+            /** Soft elevation shadow for shapes. */
+            shadow?: ShadowStyle;
+            /** When true, text and labels parse **bold**, *italic*, and [text](color) inline. */
+            richText?: boolean;
+            /** Extra tracking between characters in points (-4 to 24). */
+            letterSpacing?: number;
+            /** Horizontal alignment for text boxes and shape labels. */
+            textAlign?: TextAlign;
             /** Connectors only: canvas points the line bends through, start to end; [] removes them. */
             waypoints?: Point[];
             /** Connectors only: a small hop where the line crosses a connector drawn beneath it. */
@@ -666,6 +696,47 @@ extension DottieScript {
             ease?: Ease;
         }
 
+        type LayoutMode = "layered" | "tidy" | "grid" | "row" | "column" | "comparison" | "radial";
+        type CritiqueProfile = "general" | "flowchart" | "architecture";
+        type FixAction = "fit_text" | "deoverlap" | "increase_spacing" | "avoid_obstacles" | "enable_hops" | "snap_align" | "rebind" | "reconcile_containers" | "fix_contrast";
+        type ArrangeOp = "align_left" | "align_center_x" | "align_right" | "align_top" | "align_center_y" | "align_bottom" | "distribute_horizontal" | "distribute_vertical" | "match_width" | "match_height" | "match_size" | "fit_text" | "reroute";
+
+        interface CritiqueFinding {
+            id: string;
+            kind: string;
+            severity: "error" | "warning" | "suggestion";
+            message: string;
+            elements: string[];
+            region: Rect;
+            measured?: number;
+            recommended?: number;
+            fix?: FixAction;
+        }
+
+        interface CritiqueSummary {
+            errors: number;
+            warnings: number;
+            suggestions: number;
+            fixable: number;
+            elementCount: number;
+            connectorCount: number;
+        }
+
+        interface CritiqueReport {
+            profile: CritiqueProfile;
+            summary: CritiqueSummary;
+            findings: CritiqueFinding[];
+            stateWarnings: string[];
+        }
+
+        interface FixLayoutResult {
+            applied: string[];
+            changedElements: string[];
+            before: CritiqueSummary;
+            after: CritiqueSummary;
+            remaining: CritiqueFinding[];
+        }
+
         interface API {
             /** Every element on the page, optionally filtered (text and anchor match case-insensitive substrings). */
             elements(filter?: { kind?: ElementKind; text?: string; anchor?: string }): Element[];
@@ -700,8 +771,14 @@ extension DottieScript {
             update(id: Ref, changes: Changes): Element;
             /** Deletes and returns how many; connectors on a deleted shape stay as free arrows. */
             remove(ids: Ref | Ref[]): number;
-            /** Re-arranges all shapes into ranks along their connectors. */
-            layout(options?: { direction?: Direction }): void;
+            /** Re-arranges shapes using layered (container-aware), tidy, grid, row, column, comparison, or radial layout. */
+            layout(options?: { mode?: LayoutMode; direction?: Direction; rankGap?: number; nodeGap?: number; ids?: Ref[]; containerId?: Ref; columns?: number; fitText?: boolean }): void;
+            /** Deterministic preflight critique of layout, typography, routing, contrast, and container hygiene. */
+            checkLayout(options?: { profile?: CritiqueProfile; limit?: number }): CritiqueReport;
+            /** Deterministically fixes selected findings or fix categories with minimal displacement. */
+            fixLayout(options?: { profile?: CritiqueProfile; findings?: string[]; fixes?: FixAction[] }): FixLayoutResult;
+            /** Surgical layout polish: align, distribute, match size, fit text, or reroute connectors. Returns updated ids. */
+            arrange(op: ArrangeOp, ids?: Ref[], options?: { gap?: number }): string[];
 
             /** Sets the current page's timeline and returns it. */
             timeline(options?: TimelineOptions): TimelineInfo;

@@ -1162,12 +1162,19 @@ struct Inspector: View {
         }
 
         InspectorSection(selected.isEmpty ? "New Shapes" : "Appearance", headerTrailing: {
-            if selected.isEmpty, let onResetStyle {
-                Button("Reset", action: onResetStyle)
+            HStack(spacing: 8) {
+                Button("Modern") { style.applyModernPreset() }
                     .buttonStyle(.plain)
                     .font(.caption)
                     .foregroundStyle(Color.accentColor)
-                    .help("Reset the default style for new shapes")
+                    .help("Apply Studio theme, crisp lines, Inter font, and rounded corners")
+                if selected.isEmpty, let onResetStyle {
+                    Button("Reset", action: onResetStyle)
+                        .buttonStyle(.plain)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .help("Reset the default style for new shapes")
+                }
             }
         }) {
             InspectorRow(label: "Look") {
@@ -1184,6 +1191,19 @@ struct Inspector: View {
                 }
                 InspectorRow(label: "Bowing") {
                     CompactSlider(value: style.binding(\.bowing, "Change Bowing"), range: 0...3, format: Self.decimal)
+                }
+            }
+            if selected.isEmpty || selected.contains(where: { $0.kind == .rectangle || $0.kind == .note || $0.kind == .image || ($0.kind == .connector && $0.connector?.routing == .elbow) }) {
+                InspectorRow(label: "Corners") {
+                    CompactSlider(value: style.cornerRadius, range: 0...48, format: Self.points)
+                }
+            }
+            if !style.onlyTextBoxes && (selected.isEmpty || selected.contains(where: { ![.connector, .text, .freehand].contains($0.kind) })) {
+                InspectorRow(label: "Shadow") {
+                    Picker("Shadow", selection: style.shadow) {
+                        ForEach(StyleChoices.shadows, id: \.0) { Text($0.1).tag($0.0) }
+                    }
+                    .labelsHidden()
                 }
             }
             InspectorRow(label: "Opacity") {
@@ -1295,6 +1315,33 @@ struct Inspector: View {
                     CompactSlider(value: Binding(get: { size.wrappedValue }, set: { size.wrappedValue = $0.rounded() }),
                                   range: 8...96, format: Self.points)
                 }
+                InspectorRow(label: "Weight") {
+                    HStack(spacing: 6) {
+                        Picker("Weight", selection: style.fontWeight) {
+                            ForEach(StyleChoices.weights, id: \.0) { Text($0.1).tag($0.0) }
+                        }
+                        .labelsHidden()
+                        Toggle(isOn: style.italic) {
+                            Image(systemName: "italic")
+                        }
+                        .toggleStyle(.button)
+                        .help("Italic")
+                    }
+                }
+                InspectorRow(label: "Align") {
+                    Picker("Align", selection: style.textAlign) {
+                        Image(systemName: "text.alignleft").tag(DottieKit.TextAlign.left)
+                        Image(systemName: "text.aligncenter").tag(DottieKit.TextAlign.center)
+                        Image(systemName: "text.alignright").tag(DottieKit.TextAlign.right)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
+                InspectorRow(label: "Tracking") {
+                    CompactSlider(value: style.letterSpacing, range: -2...8, format: Self.decimal)
+                }
+                Toggle("Rich inline text", isOn: style.richText)
+                    .help("Parse **bold**, *italic*, and [colored](success|#hex) inline")
             }
         }
 
@@ -1316,6 +1363,9 @@ struct Inspector: View {
                 }
                 InspectorRow(label: "End") {
                     ArrowheadSwatches(head: style.head(\.endHead, "Change End Arrowhead"), isStart: false)
+                }
+                InspectorRow(label: "Mid") {
+                    ArrowheadSwatches(head: style.midHead, isStart: false)
                 }
                 Toggle("Hop over crossings", isOn: style.hops)
                     .help("Draw a small arc where the line crosses a connector beneath it")

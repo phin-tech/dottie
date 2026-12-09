@@ -69,6 +69,7 @@ class Page:
         return e["id"]
 
     def connect(self, a, b, routing="straight", start_port=None, end_port=None, start_head="none", end_head="arrow",
+                mid_head=None, mid_head_position=None,
                 text=None, st=None, free_start=None, free_end=None, waypoints=None, hops=None, layer=None, when=None, overrides=None, cost=None, avoid=None):
         def ep(target, port, free):
             if free is not None:
@@ -79,6 +80,10 @@ class Page:
             return d
         kw = {"connector": {"start": ep(a, start_port, free_start), "end": ep(b, end_port, free_end),
                             "routing": routing, "startHead": start_head, "endHead": end_head}}
+        if mid_head is not None:
+            kw["connector"]["midHead"] = mid_head
+        if mid_head_position is not None:
+            kw["connector"]["midHeadPosition"] = mid_head_position
         if waypoints is not None:
             kw["connector"]["waypoints"] = [{"x": x, "y": y} for x, y in waypoints]
         if hops is not None:
@@ -1308,6 +1313,46 @@ def text_colors():
     write(EDGE / "text-colors.dottie", pages)
 
 
+def modern_styling():
+    """Studio theme, Inter weights, cornerRadius (clean + sketchy + rounded elbows), shadows, midHead, and richText."""
+    p = Page(name="Modern", theme="studio")
+    lavender_fill = rgba(0.925, 0.914, 0.996)
+    lavender_stroke = rgba(0.678, 0.627, 0.969)
+    mint_fill = rgba(0.867, 0.976, 0.918)
+    mint_stroke = rgba(0.510, 0.859, 0.671)
+    amber_stroke = rgba(0.925, 0.773, 0.306)
+    white = rgba(1, 1, 1)
+
+    p.add("text", 40, 8, 300, 18,
+          text="THE REQUEST FLOW",
+          style=style(roughness=0, font="JetBrains Mono", fontSize=11, fontWeight="medium",
+                      letterSpacing=1.5, stroke=rgba(0.392, 0.455, 0.545)))
+    p.add("text", 40, 28, 520, 36,
+          text="A difference found in production came back as a **[failing spec](success)**.",
+          style=style(roughness=0, font="Inter", fontSize=20, fontWeight="semibold", richText=True))
+    p.add("text", 340, 320, 200, 44,
+          text="After the last byte\nWrites, events and logs",
+          style=style(roughness=0, font="Inter", fontSize=13, textAlign="right"))
+    compare = p.add("rectangle", 110, 100, 90, 44, text="Compare",
+                    style=style(roughness=0, stroke=lavender_stroke, fill=lavender_fill, strokeWidth=1.5,
+                                cornerRadius=10, shadow="subtle", font="Inter", fontSize=14, fontWeight="semibold"))
+    specs = p.add("rectangle", 240, 180, 120, 110, text="Specs",
+                  style=style(roughness=0, stroke=amber_stroke, fill=white, strokeWidth=1.75,
+                              cornerRadius=14, shadow="card", font="Inter", fontSize=15, fontWeight="bold"))
+    agent = p.add("rectangle", 400, 100, 90, 44, text="Agent",
+                  style=style(roughness=0, stroke=mint_stroke, fill=mint_fill, strokeWidth=1.5,
+                              cornerRadius=10, shadow="lifted", font="Inter", fontSize=14, fontWeight="medium", italic=True))
+    p.add("rectangle", 40, 320, 130, 52, text="Sketchy pill",
+          style=style(roughness=1, stroke=lavender_stroke, fill=lavender_fill, strokeWidth=1.5,
+                      cornerRadius=14, font="Inter", fontSize=13))
+    p.connect(compare, specs, routing="elbow", end_head="arrow", mid_head="arrow", mid_head_position=0.5,
+              st=style(roughness=0, stroke=lavender_stroke, strokeWidth=1.75, cornerRadius=12))
+    p.connect(specs, agent, routing="curved", start_head="none", end_head="none", mid_head="arrow", mid_head_position=0.6,
+              text="*Fix* [loop](success)",
+              st=style(roughness=0, stroke=mint_stroke, strokeWidth=1.75, font="Inter", fontSize=13, richText=True))
+    write(EDGE / "modern-styling.dottie", [p])
+
+
 def main():
     shapes()
     connectors()
@@ -1338,6 +1383,7 @@ def main():
     containers()
     counters()
     logic()
+    modern_styling()
     print("wrote", ", ".join(sorted(p.name for p in [*EDGE.glob("*.dottie"), *JS_ONLY.glob("*.dottie")])))
 
 

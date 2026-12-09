@@ -29,13 +29,16 @@ public struct Theme: Equatable, Sendable, Identifiable {
         zip(paletteNames, hex).map { PaletteColor(name: $0, color: RGBA(hex: $1)!) }
     }
     /// Light pages: strong colors that read on white and cream.
-    static let lightPalette = palette(["#2563eb", "#6b7280", "#dc2626", "#d97706", "#16a34a", "#0891b2"])
+    public static let lightPalette = palette(["#2563eb", "#6b7280", "#dc2626", "#d97706", "#16a34a", "#0891b2"])
     /// Dark pages: lighter versions, so they read on blue, green and black.
     static let darkPalette = palette(["#93c5fd", "#cbd5e1", "#fca5a5", "#fcd34d", "#86efac", "#67e8f9"])
 
     public static let paper = Theme(id: "paper", name: "Paper", background: RGBA(r: 0.984, g: 0.980, b: 0.965),
                                     ink: RGBA(r: 0.12, g: 0.12, b: 0.13), palette: lightPalette)
     public static let white = Theme(id: "white", name: "White", background: RGBA(r: 1, g: 1, b: 1), ink: .black, palette: lightPalette)
+    public static let studio = Theme(id: "studio", name: "Studio", background: RGBA(r: 0.973, g: 0.976, b: 0.988),
+                                     ink: RGBA(r: 0.102, g: 0.086, b: 0.200),
+                                     palette: palette(["#6366f1", "#64748b", "#f43f5e", "#f59e0b", "#10b981", "#0ea5e9"]))
     public static let sepia = Theme(id: "sepia", name: "Sepia", background: RGBA(r: 0.953, g: 0.914, b: 0.824),
                                     ink: RGBA(r: 0.23, g: 0.18, b: 0.13),
                                     palette: palette(["#9a3412", "#78716c", "#b91c1c", "#b45309", "#4d7c0f", "#0e7490"]))
@@ -46,7 +49,7 @@ public struct Theme: Equatable, Sendable, Identifiable {
     public static let midnight = Theme(id: "midnight", name: "Midnight", background: RGBA(r: 0.082, g: 0.086, b: 0.102),
                                        ink: RGBA(r: 0.925, g: 0.925, b: 0.94), palette: darkPalette)
 
-    public static let all: [Theme] = [.paper, .white, .sepia, .blueprint, .chalkboard, .midnight]
+    public static let all: [Theme] = [.paper, .white, .studio, .sepia, .blueprint, .chalkboard, .midnight]
 
     public static func named(_ id: String?) -> Theme? { all.first { $0.id == id } }
 }
@@ -232,6 +235,50 @@ extension DiagramOps {
         try name(textColor, \.textColor)
         doc.elements[i].style.named = n.isEmpty ? nil : n
         doc = doc.resolvingPalette()
+    }
+
+    /// Applies a named look preset ("modern" / "clean" or "sketchy") to the page's theme and existing elements.
+    public static func applyStylePreset(_ doc: inout DottieDocument, preset: String, ids: [UUID]? = nil) throws {
+        let p = preset.trimmingCharacters(in: .whitespaces).lowercased()
+        let targets: Set<UUID>? = ids.map(Set.init)
+        switch p {
+        case "modern", "clean":
+            if targets == nil { try setTheme(&doc, id: "studio") }
+            for i in doc.elements.indices {
+                if let targets, !targets.contains(doc.elements[i].id) { continue }
+                doc.elements[i].style.roughness = 0
+                doc.elements[i].style.font = "Inter"
+                if doc.elements[i].kind == .rectangle, doc.elements[i].style.cornerRadius == nil {
+                    doc.elements[i].style.cornerRadius = 10
+                }
+                if doc.elements[i].kind == .connector, doc.elements[i].connector?.routing == .elbow, doc.elements[i].style.cornerRadius == nil {
+                    doc.elements[i].style.cornerRadius = 10
+                }
+            }
+        case "sketchy":
+            if targets == nil { try setTheme(&doc, id: "paper") }
+            for i in doc.elements.indices {
+                if let targets, !targets.contains(doc.elements[i].id) { continue }
+                doc.elements[i].style.roughness = 1
+                doc.elements[i].style.cornerRadius = nil
+                doc.elements[i].style.shadow = nil
+                if doc.elements[i].style.font == "Inter" { doc.elements[i].style.font = nil }
+            }
+        default:
+            throw OpsError.invalid("Unknown style preset '\(preset)'; expected modern, clean, or sketchy")
+        }
+    }
+}
+
+extension Style {
+    /// Clean modern editorial defaults for new elements (zero roughness, Inter, 1.5pt stroke, 10pt rounded corners).
+    public static var modern: Style {
+        var s = Style()
+        s.roughness = 0
+        s.strokeWidth = 1.5
+        s.font = "Inter"
+        s.cornerRadius = 10
+        return s
     }
 }
 

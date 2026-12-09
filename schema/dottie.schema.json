@@ -198,7 +198,7 @@
         "fontSize": { "type": "number" },
         "font": {
           "type": "string",
-          "description": "The font text is set in. Absent is Helvetica Neue; Caveat, Patrick Hand and Architects Daughter are bundled and embedded in exports; any other name is a font installed where the drawing is viewed, never embedded."
+          "description": "The font text is set in. Absent is Helvetica Neue; Inter, JetBrains Mono, Caveat, Patrick Hand and Architects Daughter are bundled and embedded in exports; any other name is a font installed where the drawing is viewed, never embedded."
         },
         "gridSize": { "type": "number" },
         "opacity": { "type": "number" },
@@ -207,7 +207,38 @@
           "$ref": "#/$defs/rgba",
           "description": "The color of a shape's or connector's label. Absent follows stroke. Text boxes and notes are drawn in their stroke."
         },
-        "named": { "$ref": "#/$defs/colorNames" }
+        "named": { "$ref": "#/$defs/colorNames" },
+        "cornerRadius": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Corner radius in points for rectangles and elbow connector bends. Absent or 0 is sharp corners."
+        },
+        "fontWeight": {
+          "enum": ["regular", "medium", "semibold", "bold"],
+          "description": "Weight of text and labels. Absent is regular."
+        },
+        "italic": {
+          "type": "boolean",
+          "description": "Whether text and labels are italic. Absent is false."
+        },
+        "shadow": {
+          "enum": ["none", "subtle", "card", "lifted"],
+          "description": "Soft elevation shadow for shapes. Absent is none."
+        },
+        "richText": {
+          "type": "boolean",
+          "description": "When true, text and labels parse lightweight inline formatting (**bold**, *italic*, [text](color))."
+        },
+        "letterSpacing": {
+          "type": "number",
+          "minimum": -4,
+          "maximum": 24,
+          "description": "Extra tracking between characters in points. Absent or 0 is normal."
+        },
+        "textAlign": {
+          "enum": ["left", "center", "right"],
+          "description": "Horizontal alignment for text boxes and shape labels. Absent is left for text boxes and center for labels."
+        }
       }
     },
     "container": {
@@ -382,6 +413,8 @@
         "routing": { "enum": ["straight", "curved", "elbow"] },
         "startHead": { "$ref": "#/$defs/arrowhead" },
         "endHead": { "$ref": "#/$defs/arrowhead" },
+        "midHead": { "$ref": "#/$defs/arrowhead", "description": "Optional arrowhead drawn along the connector body (e.g. a directional chevron on a loop)." },
+        "midHeadPosition": { "type": "number", "minimum": 0.05, "maximum": 0.95, "description": "Arc-length fraction (0.05...0.95) where midHead sits; absent is 0.5." },
         "waypoints": { "type": "array", "items": { "$ref": "#/$defs/waypoint" }, "description": "Bends on the canvas the line passes through, start to end, whatever its routing." },
         "hops": { "type": "boolean", "description": "Hops (small arcs) where the line crosses a connector drawn beneath it." },
         "avoid": { "type": "boolean", "description": "An elbow line goes round the shapes in its way instead of through them." },

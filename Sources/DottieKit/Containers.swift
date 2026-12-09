@@ -14,6 +14,11 @@ public struct ContainerData: Codable, Equatable, Sendable {
 
 public enum LaneDirection: String, Codable, Sendable, CaseIterable { case rows, columns }
 
+public extension Element {
+    /// True when this element is a container holding child elements.
+    var isContainer: Bool { container != nil }
+}
+
 extension DottieDocument {
     /// Room round a container's contents.
     public static let containerPadding = 20.0
